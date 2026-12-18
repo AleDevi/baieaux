@@ -27,9 +27,9 @@
   <div id="war" aria-live="polite"></div>
   <div class="row">
     <label>Seed <input id="seed" maxlength="40" spellcheck="false"></label>
-    <button id="new">New war</button>
+    <button id="new">New cloth</button>
     <button id="next">Next scene</button>
-    <button id="auto" aria-pressed="false">Unroll</button>
+    <button id="auto" aria-pressed="false">Embroider</button>
     <button id="link">Copy link</button>
     <button id="png">Save PNG</button>
   </div>
@@ -113,7 +113,7 @@ const trace = (p, closed) => { g.beginPath(); g.moveTo(p[0][0], p[0][1]); for (l
 
 /** Fill a polygon with laid work; ang is the thread direction. */
 function F(p, col, ang = 0) {
-  if (SKETCH) return;
+  if (SKETCH) { trace(p, 1); g.fillStyle = linenPat; g.fill(); return; }
   g.save(); g.translate(.8/TH, 1.3/TH); g.fillStyle = "rgba(60,40,20,.28)"; trace(p, 1); g.fill(); g.restore();
   trace(p, 1); g.fillStyle = col === "linen" ? linenPat : wool(col, ang); g.fill();
 }
@@ -121,7 +121,7 @@ function F(p, col, ang = 0) {
 function S_(p, col = "ink", w = 2.3, closed = false) {
   w /= TH;
   if (closed) p = p.concat([p[0]]);
-  if (SKETCH) { g.strokeStyle = "rgba(70,62,55,.6)"; g.lineWidth = 1/TH; g.setLineDash([5/TH, 2.5/TH]); trace(p); g.stroke(); g.setLineDash([]); return; }
+  if (SKETCH) { g.strokeStyle = "rgba(62,52,46,.72)"; g.lineWidth = 1/TH; g.setLineDash([5/TH, 2.5/TH]); trace(p); g.stroke(); g.setLineDash([]); return; }
   g.lineCap = "round"; g.lineJoin = "round";
   g.save(); g.translate(.5, .9); g.strokeStyle = "rgba(60,40,20,.25)"; g.lineWidth = w + .5; trace(p); g.stroke(); g.restore();
   const L = 2.3 * w, q = [];
@@ -671,28 +671,47 @@ function text(t, x, y, s, cols, w = s*.115) {
 }
 
 // ---------- the war ----------
-let items, LEN, war;
-function plan(seed) {
-  const r = RNG(hash(seed)); items = []; let id = 0;
-  const add = (x0, x1, fn, z = 0) => { const k = hash(seed + "/" + id++); items.push({ x0, x1, fn, k, z, n: id }); };
+/* The chronicle has no end. War n is planned from the seed, its number, the place where the
+   previous war stopped and the house that won it: winners always have a next enemy. */
+let wars = [];
+const kin = (a, b) => a === b || [["blue","navy"],["green","teal"],["navy","teal"]].some(p => p.includes(a) && p.includes(b));   // colours too close for two enemies
+function reach(x) {           // plan as many wars as it takes to get to x
+  while (!wars.length || wars[wars.length - 1].x1 < x) {
+    const p = wars[wars.length - 1];
+    wars.push(plan(seed, wars.length, p ? p.x1 : 0, p && p.win));
+  }
+}
+function itemsIn(a, b) {
+  reach(b + 900); const l = [];
+  for (const w of wars) {
+    if (w.x1 + 900 < a || w.x0 - 900 > b) { if (w.x1 + 9000 < a || w.x0 - 9000 > b) w.items = null; continue; }   // far away: forget, it can be planned again
+    if (!w.items) w.items = plan(seed, w.n, w.x0, w.from).items;
+    for (const it of w.items) if (it.x1 + 25 > a && it.x0 - 25 < b) l.push(it);
+  }
+  return l.sort((p, q) => p.z - q.z || p.n - q.n);
+}
+function plan(seed, n, X0, from) {
+  const r = RNG(hash(seed + "/war " + n)), items = []; let id = 0;
+  const add = (x0, x1, fn, z = 0) => { const k = hash(seed + "/" + n + "/" + id++); items.push({ x0, x1, fn, k, z, n: id }); };
   const at = (x, y, s, dir, w, fn, z = 0) => add(x - w*s, x + w*s, r => inT(x, y, 0, dir*s, s, () => fn(r)), z);
   const scaled = (s, fn) => q => { const t = TH; TH = t*s; try { fn(q); } finally { TH = t; } };   // resize the drawing, not the thread
   const shuffle = l => { for (let i = l.length - 1; i > 0; i--) { const j = r.i(0, i); [l[i], l[j]] = [l[j], l[i]]; } return l; };
 
   // two houses, one futile reason
-  const names = [["HVGO","Hugo"],["ODO","Odo"],["VLRICVS","Ulric"],["AMEDEVS","Amadeus"],["GVIDO","Guido"],["BERTOLDVS","Berthold"],["AIMO","Aymon"],["RODVLFVS","Rudolf"],["OTTO","Otto"],["ARDVINVS","Arduin"]];
-  const lands = [["MONTE ALBO","Monte Albo"],["VALLE FRIGIDA","Valle Frigida"],["PETRA ACVTA","Petra Acuta"],["LACV NIGRO","Lacu Nigro"],["SILVA OBSCVRA","Silva Obscura"],["GLACIE AETERNA","Glacie Aeterna"],["PONTE FRACTO","Ponte Fracto"]];
+  const names = [["HVGO","Hugo"],["ODO","Odo"],["VLRICVS","Ulric"],["AMEDEVS","Amadeus"],["GVIDO","Guido"],["BERTOLDVS","Berthold"],["AIMO","Aymon"],["RODVLFVS","Rudolf"],["OTTO","Otto"],["ARDVINVS","Arduin"],["LVDOVICVS","Louis"],["FREDERICVS","Frederick"],["ANSELMVS","Anselm"],["GODEFRIDVS","Godfrey"],["MANFREDVS","Manfred"],["THEODERICVS","Theoderic"]].filter(q => !from || q[0] !== from.n[0]);
+  const lands = [["MONTE ALBO","Monte Albo"],["VALLE FRIGIDA","Valle Frigida"],["PETRA ACVTA","Petra Acuta"],["LACV NIGRO","Lacu Nigro"],["SILVA OBSCVRA","Silva Obscura"],["GLACIE AETERNA","Glacie Aeterna"],["PONTE FRACTO","Ponte Fracto"],["MONTE ROSEO","Monte Roseo"],["CAMPO LVPI","Campo Lupi"],["TVRRE CVRVA","Turre Curva"],["AQVA FRIGIDA","Aqua Frigida"],["VALLE VRSI","Valle Ursi"]].filter(q => !from || q[0] !== from.l[0]);
   const take = l => l.splice(r.i(0, l.length - 1), 1)[0];
-  const fields = ["red","blue","green","gold","navy","teal"], marks = [0,1,2,3,4,5], beards = ["red","gold","brown","white"], capes = ["red","green","blue","rose"];
-  const house = () => { const c1 = take(fields), stone = r.pick([["rose","red"],["buff","brown"],["linen2","teal"],["gold","brown"]]);
+  const fields = ["red","blue","green","gold","navy","teal"].filter(q => !from || !kin(q, from.c1)), marks = [0,1,2,3,4,5].filter(q => !from || q !== from.ch), beards = ["red","gold","brown","white"], capes = ["red","green","blue","rose"];
+  const house = () => { const c1 = take(fields); for (let i = fields.length; i--;) if (kin(fields[i], c1)) fields.splice(i, 1); const stone = r.pick([["rose","red"],["buff","brown"],["linen2","teal"],["gold","brown"]]);
     return { n: take(names), l: take(lands), c1, c2: c1 === "gold" ? "red" : r.pick(["gold","white","buff"]), ch: take(marks), beard: take(beards), cape: take(capes),
       keep: { rock: r.ok(.5), m: shuffle(["teal","red","gold","olive","blue"]).slice(0, 3), c1: stone[0], c2: stone[1], c3: r.pick(["buff","rose","linen2"]), w0: r.r(38, 58), w1: r.r(38, 58), h0: r.r(84, 140), h1: r.r(84, 140), kw: r.r(62, 92), kh: r.r(112, 150), roof: r.pick(["blue","red","green",null]), roof2: r.pick(["teal","red",null]), mid: r.ok(.5) } }; };
-  const A = house(), B = house();
+  let A = house(), B = house(); if (from) { if (r.ok(.5)) A = from; else B = from; }
   const cause = r.pick([["VNVM CASEVM","a cheese",() => { FS(sp([[-30,-2],[-30,-22],[0,-30],[30,-22],[30,-2],[0,6]], true), "gold", 0); S_(sp([[-30,-20],[0,-12],[30,-20]]), "ink", 2); FS([[0,-12],[26,-19],[26,0],[0,5]], "buff", .2); for (const [x, y] of [[8,-6],[18,-9],[16,-1]]) F(ell(x, y, 2.6), "brown"); }],
     ["VNAM VACCAM","a cow",() => beast("cow","white","red")], ["VNAM CAPRAM","a goat",() => beast("ibex","white","buff")],
-    ["VNAM CAMPANAM","a bell",() => { FS(sp([[-28,0,1],[-18,-14],[-15,-38],[0,-50],[15,-38],[18,-14],[28,0,1]], true), "gold", 1.57); S_([[-21,-10],[21,-10]], "red", 3); FS(ell(0, 4, 6), "brown"); }]]);
+    ["VNAM CAMPANAM","a bell",() => { FS(sp([[-28,0,1],[-18,-14],[-15,-38],[0,-50],[15,-38],[18,-14],[28,0,1]], true), "gold", 1.57); S_([[-21,-10],[21,-10]], "red", 3); FS(ell(0, 4, 6), "brown"); }],
+    ["VNVM ANSEREM","a goose",() => bird("white","buff")], ["VNAM COCLEAM","a snail",() => snail("gold","buff")]]);
   const win = r.ok(.6) ? A : B, lose = win === A ? B : A;
-  war = { A, B, cause: cause[1], win, at: [] };
+  const war = { n, x0: X0, from, A, B, cause: cause[1], win, at: [], items }, about = { "VNVM CASEVM":"CASEO","VNAM VACCAM":"VACCA","VNAM CAPRAM":"CAPRA","VNAM CAMPANAM":"CAMPANA","VNVM ANSEREM":"ANSERE","VNAM COCLEAM":"COCLEA" }[cause[0]];
 
   // ----- casting -----
   const other = (l, c) => r.pick(l.filter(q => q !== c));
@@ -845,30 +864,44 @@ function plan(seed) {
     ride(X + 120, win, 1, { pose: "gallop", act: "throw" }, 4); ride(X + 330, win, 1, { ...lord(win), pose: "gallop", act: "sword" }, -2); ride(X + 535, win, 1, { pose: "gallop", act: "couch", flag: 1 }, 6); man(X + 700, lose, 1, { act: "point", step: 24, back: 1, coat: "quilt" }, 10);
     ride(X + 850, lose, 1, { pose: "gallop", act: "flee" }, 0); ride(X + 1050, lose, 1, { ...lord(lose), pose: "gallop", act: "flee" }, 5); imp(X + 1225, "hare", 1, { act: "up", back: 1, step: 24, tunic: lose.c1 }, 8, .9); sky(X + 560, X + 1150, 190, 250, 9, 1); zones.push({ a: X, b: X + 800, k: "dead" }); return w; };
 
-  let X = 0, STOP; const epics = shuffle(["dragon","giant","death"]).slice(0, 2), mid = shuffle(["feast","fleet"]);
-  for (const s of ["title","marchFar","marchClose",mid[0],mid[1],"siegeFar","siegeClose","beasts","armiesFar","battle",epics[0],"avalanche",epics[1],"rout"]) { war.at.push([s, X]); X += S1[s](X); }
+  S1.again = X => { const w = 900, t = r.pick(["ET ITERVM BELLVM","ET NIHIL DIDICERVNT","ET CETERA ET CETERA"]); title(t, X + w/2, 118, 34); title("PROPTER " + cause[0], X + w/2, 172, 24);
+    add(X + 150, X + 640, () => inT(X + 290, 400, -.02, .78, .78, machineHand)); tree(X + 90, 1); engine(X + 660, GROUND + 4, 1.25, 1, cause[2], 4.4, 60); man(X + 800, B, -1, { act: "point", tunic: "gold", hat: "jester" }); return w; };
 
-  // the end: unfinished, like the original
-  const sk = fn => q => { SKETCH = true; try { fn(q); } finally { SKETCH = false; } };
-  STOP = X + 90; const E = X;
-  ride(E + 50, lose, 1, { pose: "gallop", act: "flee" });
-  const last = { ...mount(lose), pose: "gallop", act: "flee", near: false };
-  add(E + 90, E + 460, sk(() => inT(E + 290, GROUND + 2, 0, 1.06, 1.06, () => knight(last))), 5);
-  add(E + 220, E + 660, sk(q => inT(E + 440, GROUND + 4, 0, 1, 1, () => massif(q, 400, 300, { n: 5 }))), 2);
-  { const t = "ET CETERA", w = textW(t, 25); add(E + 250, E + 260 + w, sk(() => text(t, E + 250, 102, 25, ["ink"])), 9); }
-  add(E + 70, E + 260, () => { g.translate(E - 4480, 0); S_(sp([[4568,500],[4615,488],[4650,505],[4668,470],[4690,440]]), "red", 2.6); S_([[4684,452],[4706,404]], "teal", 4); }, 7);
-  war.at.push(["end", E - 200]); war.guests = epics.map(e => ({ dragon: "a dragon", giant: "a giant", death: "Death" })[e]);
-  LEN = E + 680;
+  S1.peace = X => { const w = r.r(1200, 1700); title(r.pick(["HIC NIHIL ACCIDIT","HIC PAX EST PAVLISPER","HIC RVSTICI LABORANT"]), X + w/2, 92); range(X, X + w, 230, 330); range(X + 200, X + w - 160, 120, 190);
+    const y = slope(X, w, x => GROUND - 40 - 20*Math.sin((x - X)*.009)); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    for (let i = 0; i < 4; i++) { const x = X + 180 + i*(w - 340)/3 + r.r(-50, 50); add(x - 60, x + 90, q => { for (let k = 0; k < q.i(2, 4); k++) tinyHut(q, x + k*27, y(x + k*27) + 5, 1.25, !k && q.ok(.5)); }, 4.2); }
+    for (let i = 0; i < 9; i++) { const x = X + r.r(120, w - 120), u = r(), yy = Math.min(GROUND + 2, y(x) + r.r(22, 46)); if (u < .5) engine(x, yy, .46, r.pick([-1, 1]), () => beast("cow", r.pick(["white","brown","buff"]), "red"), null, 60); else if (u < .62) engine(x, yy, .5, 1, () => beast("ibex","olive","buff"), null, 60); else ms(x, yy, A, r.pick([-1, 1]), "peasant", { coat: "buff" }); }
+    for (let i = 0; i < 12; i++) { const x = X + r.r(90, w - 90); add(x - 14, x + 14, () => tinyFir(x, y(x) + 5, r.r(26, 44), "green", "ink"), 4.15); } return w; };
+
+  S1.camp = X => { const w = 1250; title("HIC MILITES DORMIVNT", X + w/2); range(X, X + w, 190, 290, { soft: 1 }); let x = X + 130;
+    for (let i = 0; i < 4; i++) { const h = i === 2 ? A : { ...A, c1: r.pick([A.c1, "buff", "rose"]) }; at(x, GROUND + 3, r.r(1.05, 1.35), 1, 100, () => tent(h), 3 + i*.01); x += r.r(250, 300); }
+    man(X + 265, A, 1, { act: "hold", flag: 1 }, 6); at(X + 520, GROUND + 4, .95, 1, 90, () => { for (const d of [-1, 1]) S_([[d*34,0],[-d*4,-92]], "brown", 3.4); S_([[0,-84],[0,-60]], "ink", 1.8); FS(sp([[-20,-60,1],[-22,-38],[0,-26],[22,-38],[20,-60,1]], true), "navy", 0, "ink", 2); FS(sp([[-16,0,1],[-19,-12],[-9,-24,1],[-3,-12],[3,-28,1],[8,-12],[17,-20,1],[15,0,1]], true), "red", 1.5, "ink", 1.7); FS(sp([[-7,0,1],[-4,-12],[1,-17,1],[7,0,1]], true), "gold", 1.5, "red", 1.4); }, 5);
+    imp(X + 600, "pig", -1, { h: A, act: "drink" }, 4, .95); at(X + 800, GROUND - 4, 1.04, 1, 110, () => { g.rotate(Math.PI/2); g.translate(-12, 66); foot({ h: A, act: "none", near: true, dead: true, tunic: "green", hose: "gold", step: 7, beard: "red" }); }, 5);
+    man(X + 985, A, -1, { act: "horn", tunic: "red", hat: "jester" }, 6); engine(X + 1120, GROUND + 5, .9, -1, () => beast("wolf","brown","buff"), 5, 70); return w; };
+
+  S1.parley = X => { const w = 1120, c = X + w/2; title("HIC DISPVTANT DE " + about, c); range(X, X + w, 190, 300, { soft: 1 }); engine(c, GROUND + 4, 1.35, 1, cause[2], 5, 60);
+    man(c - 135, A, 1, { robe: A.c1, hat: "crown", beard: A.beard, cape: A.cape, act: "point" }); man(c + 135, B, -1, { robe: B.c1, hat: "crown", beard: B.beard, cape: B.cape, act: "point" });
+    man(c - 240, A, 1, { robe: "white", stole: "gold", hat: "mitre", beard: "white", act: "crosier" }, 4); man(c + 240, B, -1, { robe: "brown", hat: "hood", hood: "brown", act: "up" }, 4); man(c - 340, A, 1, { act: "hold", flag: 1 }, 2); man(c + 340, B, -1, { act: "hold", flag: 1 }, 2); ride(c - 470, A, 1, { pose: "walk", act: "up", flag: 1 }); imp(c + 450, r.pick(["fox","cat","goat"]), -1, { h: B, act: "drink" }, 6, .95); return w; };
+
+  // ----- the order of events: always a war, never quite the same one -----
+  const epics = shuffle(["dragon","giant","death"]), calm = shuffle(["feast","fleet","beasts","peace","camp","parley"]);
+  const order = n ? ["again", ...r.pick([["marchFar","marchClose"],["marchClose","marchFar"],["marchFar"],["peace","marchClose"]])] : ["title","marchFar","marchClose"];
+  const some = k => { while (k-- > 0 && calm.length) { const q = calm.pop(); if (order[order.length - 1] !== q && !(q === "peace" && order.includes("peace"))) order.push(q); } };
+  some(r.i(1, 2)); order.push(...r.pick([["siegeFar","siegeClose"],["siegeFar","siegeClose"],["siegeClose"]])); some(r.i(0, 1)); if (r.ok(.5)) order.push(epics.pop());
+  some(1); order.push("armiesFar","battle"); if (r.ok(.7)) order.push(epics.pop()); order.push(...r.pick([["avalanche","rout"],["rout"],["rout","avalanche"]])); if (r.ok(.5)) order.push(order.includes("peace") ? "camp" : "peace");
+  let X = X0; for (const s of order.filter((q, i) => order.indexOf(q) === i)) { war.at.push([s, X]); X += Math.round(S1[s](X)); }
+  const STOP = war.x1 = X;
+  war.guests = order.filter(e => ["dragon","giant","death"].includes(e)).map(e => ({ dragon: "a dragon", giant: "a giant", death: "Death" })[e]);
 
   // ground and borders
-  for (let a = 0; a < STOP; a += 400) add(a - 10, Math.min(a + 410, STOP), () => groundStrip(a, Math.min(a + 400, STOP - 10), hash(seed) % 7), 4.3);
+  for (let a = X0; a < STOP; a += 400) add(a - 10, Math.min(a + 410, STOP), () => groundStrip(a, Math.min(a + 402, STOP + 2), hash(seed) % 7), 4.3);
   const zone = x => (zones.find(z => x >= z.a && x + 150 < z.b) || {}).k;
   for (const top of [1, 0]) {
     const y0 = top ? 10 : BOT, y1 = top ? TOP : 590, f = y1 - 10;
-    for (const y of [y0, y1]) for (let a = 0; a < STOP; a += 400) add(a, Math.min(a + 402, STOP), () => { const b = Math.min(a + 400, STOP - 10); S_([[a, y],[b, y]], "ink", 3); S_([[a, y + (y === y0 ? 4 : -4)],[b, y + (y === y0 ? 4 : -4)]], y === y0 ? "gold" : "red", 2); }, 8);
-    let b = 8, dir = 1, lastOdd = "";
-    while (b < STOP - 190) {
-      const w = r.r(138, 172), X = b, c = r.pick(HORSE), c2 = other(HORSE, c), fl = dir, z = zone(X), cx = X + w/2 + 20, put = fn => add(X, X + w + 34, q => inT(cx, f, 0, 1, 1, () => fn(q)), 7);
+    for (const y of [y0, y1]) for (let a = X0; a < STOP; a += 400) add(a, Math.min(a + 402, STOP), () => { const b = Math.min(a + 400, STOP); S_([[a, y],[b, y]], "ink", 3); S_([[a, y + (y === y0 ? 4 : -4)],[b, y + (y === y0 ? 4 : -4)]], y === y0 ? "gold" : "red", 2); }, 8);
+    let dir = 1, lastOdd = ""; const N = 2*Math.round((STOP - X0)/346), cut = i => X0 + (i + (i % N ? jit[i] : 0))*(STOP - X0)/N, jit = Array.from({ length: N }, () => r.r(-.09, .09));
+    for (let i = 0; i < N; i++) {
+      const b = cut(i), w = cut(i + 1) - b - 18, X = b, c = r.pick(HORSE), c2 = other(HORSE, c), fl = dir, z = zone(X), cx = X + w/2 + 20, put = fn => add(X, X + w + 34, q => inT(cx, f, 0, 1, 1, () => fn(q)), 7);
       add(X - 10, X + 40, () => { const u = fl > 0 ? [[X, y1 - 6],[X + 22, y0 + 6]] : [[X + 22, y1 - 6],[X, y0 + 6]]; S_(u, c, 4); S_(u.map(p => [p[0] + 8, p[1]]), c2, 4); }, 7);
       const u = r(), h = r.pick([A, B]);
       if (!top && z === "dead" && u < .8) {                       // under the battle: the fallen
@@ -879,10 +912,10 @@ function plan(seed) {
       else if (u < (z === "odd" ? .95 : .5)) { const k = other(Object.keys(ODD), lastOdd); lastOdd = k; const s = k === "joust" || k === "duel" ? .82 : ODDW[k] ? .9 : .76; put(q => { g.scale(fl*s, s); ODD[k](q, h); }); if (!ODDW[k]) for (const m of [-1, 1]) add(X, X + w + 34, () => inT(cx + m*62, f + 2, 0, 1, 1, () => sprig("green", c2 === "brown" ? "red" : c2, .85)), 7); }
       else { const k = r.pick(["lion","ibex","wolf","hare","bird","bird","lion","cow"]), s = k === "ibex" || k === "hare" ? .78 : .84;          // a facing pair, around a plant
         put(q => { for (const m of [-1, 1]) inT(m*44,0, 0, -m*s, s, () => creature(k, m < 0 ? c : c2, m < 0 ? c2 : c)); inT(0,2, 0, 1, 1, () => sprig("green", c2 === "brown" ? "red" : c2, .9)); }); }
-      b += w + 18; dir = -dir;
+      dir = -dir;
     }
   }
-  items.sort((a, b) => a.z - b.z || a.n - b.n);
+  return war;
 }
 
 // ---------- cloth ----------
@@ -899,7 +932,7 @@ function linen() {
 }
 /** Embroider the stretch [x0, x0+w]. A job can be worked on a few milliseconds at a time. */
 function paint(x0, w) { const j = begin(x0, w); work(j, Infinity); return j.c; }
-function begin(x0, w) {
+function begin(x0, w, sketch = false) {
   const c = document.createElement("canvas"); c.width = Math.ceil(w*S); c.height = Math.round(H*S);
   g = c.getContext("2d"); g.scale(S, S); g.translate(-x0, 0);
   if (!linenPat) linen();
@@ -909,77 +942,112 @@ function begin(x0, w) {
     const d = g.createRadialGradient(x, y, 0, x, y, q); d.addColorStop(0, `rgba(125,85,35,${a})`); d.addColorStop(.8, `rgba(125,85,35,${a*.6})`); d.addColorStop(1, "rgba(125,85,35,0)");
     g.fillStyle = d; g.fillRect(x0, 0, w + 1, H);
   }
-  return { c, g, x0, w, i: 0, list: items.filter(it => it.x1 + 25 > x0 && it.x0 - 25 < x0 + w), done: false };
+  return { c, g, x0, w, sketch, i: 0, list: itemsIn(x0, x0 + w), done: false };
 }
 function work(j, ms) {
-  const { x0, w } = j, end = performance.now() + ms; g = j.g; if (!linenPat) linen();
-  while (j.i < j.list.length) { const it = j.list[j.i++]; R = RNG(it.k); g.save(); it.fn(RNG(it.k ^ 99)); g.restore(); if (performance.now() > end) return; }
-  j.done = true;
+  const { x0, w } = j, end = performance.now() + ms; g = j.g; if (!linenPat) linen(); SKETCH = j.sketch;
+  while (j.i < j.list.length) { const it = j.list[j.i++]; R = RNG(it.k); g.save(); it.fn(RNG(it.k ^ 99)); g.restore(); if (performance.now() > end) { SKETCH = false; return; } }
+  SKETCH = false; j.done = true; j.list = null;
   const e = g.createLinearGradient(0, 0, 0, H); e.addColorStop(0, "rgba(70,45,20,.3)"); e.addColorStop(.02, "rgba(70,45,20,0)"); e.addColorStop(.98, "rgba(70,45,20,0)"); e.addColorStop(1, "rgba(70,45,20,.35)");
   g.fillStyle = e; g.fillRect(x0, 0, w + 1, H);
 }
 
 // ---------- viewing ----------
 const cv = document.getElementById("cloth"), out = cv.getContext("2d"), $ = id => document.getElementById(id);
-let cam = 0, vel = 0, auto = false, chunks = new Map(), seed, dirty = true, last = 0, hold = null;
-const viewW = () => cv.width/S, clamp = () => { const m = Math.max(0, LEN - viewW()); if (cam <= 0 || cam >= m) { vel = 0; } cam = Math.max(0, Math.min(m, cam)); };
-function wipe() { for (const c of chunks.values()) c.width = 0; chunks.clear(); if (job) { job.c.width = 0; job = null; } dirty = true; }
+/* Two layers: the drawing on the linen, and the wool. front is how far the needle has got;
+   each row of thread runs ahead, then waits for the others, so the edge is never straight. */
+let cam = 0, vel = 0, auto = false, wool_ = new Map(), drawn = new Map(), seed, last = 0, hold = null, front = 0, clock = 0, told = null;
+const CALM = matchMedia("(prefers-reduced-motion: reduce)").matches, ROW = 5, RUN = 120;
+const viewW = () => cv.width/S, clamp = () => { if (cam <= 0) { vel = Math.max(0, vel); cam = 0; } };
+const lag = Array.from({ length: Math.ceil(H/ROW) }, (_, i) => { const r = RNG(i*7 + 3); return (r() + .35*Math.sin(i*.35)) * RUN; });
+const rowAt = i => { const u = (front + lag[i])/RUN, k = Math.floor(u); return (k + Math.min(1, (u - k)*2.6))*RUN - lag[i]; };
+function wipe() { for (const m of [wool_, drawn]) { for (const j of m.values()) j.c.width = 0; m.clear(); } }
 function size() {
   const d = Math.min(2, devicePixelRatio || 1), mid = cam + (cv.width ? viewW()/2 : 0);
   const was = cv.width; cv.width = Math.round(cv.clientWidth*d); cv.height = Math.round(cv.clientHeight*d);
   const s = cv.height/H;
   if (Math.abs(s - S) > 1e-4) { S = s; pats.clear(); linenPat = null; wipe(); }
-  if (was) cam = mid - viewW()/2;
-  clamp(); dirty = true;
+  if (was && cam > 0) cam = mid - viewW()/2;
+  clamp();
 }
+const piece = (m, i) => { if (!m.has(i)) m.set(i, begin(i*CHUNK, CHUNK, m === drawn)); return m.get(i); };
+const behind = i => (i + 1)*CHUNK <= front - RUN*1.6, ahead = i => i*CHUNK >= front + RUN*1.6;
 function draw() {
   const a = Math.floor(cam/CHUNK), b = Math.floor((cam + viewW())/CHUNK);
-  const get = i => { if (!chunks.has(i)) { if (job && job.n === i) { work(job, Infinity); chunks.set(i, job.c); job = null; } else chunks.set(i, paint(i*CHUNK, CHUNK)); } return chunks.get(i); };
-  out.fillStyle = "#1d1a17"; out.fillRect(0, 0, cv.width, cv.height);
-  for (let i = a; i <= b; i++) if (i*CHUNK < LEN) out.drawImage(get(i), Math.round((i*CHUNK - cam)*S), 0);
-  if (LEN - cam < viewW()) { out.fillStyle = "#1d1a17"; out.fillRect((LEN - cam)*S, 0, cv.width, cv.height); }
-  for (const i of chunks.keys()) if (i < a - 3 || i > b + 3) { chunks.get(i).width = 0; chunks.delete(i); }
-  return [a, b];
+  for (let i = a; i <= b; i++) {
+    const X = Math.round((i*CHUNK - cam)*S);
+    if (!behind(i)) out.drawImage(piece(drawn, i).c, X, 0);
+    if (behind(i)) { const j = piece(wool_, i); out.drawImage(j.c, X, 0); }
+    else if (!ahead(i) && wool_.has(i)) {
+      const c = wool_.get(i).c;
+      for (let k = 0; k < lag.length; k++) { const e = rowAt(k) - i*CHUNK, w = e >= CHUNK ? c.width : Math.round(e*S), y = Math.round(k*ROW*S), h = Math.round((k + 1)*ROW*S) - y; if (w > 1) out.drawImage(c, 0, y, Math.min(w, c.width), Math.min(h, c.height - y), X, y, Math.min(w, c.width), Math.min(h, c.height - y)); }
+    }
+  }
+  needle();
+  for (const m of [wool_, drawn]) for (const [i, j] of m) if (i < a - 3 || i > b + 4) { j.c.width = 0; m.delete(i); }
 }
-let range = [0, 0], job = null;
-function frame(t) {
-  const dt = Math.min(50, t - last); last = t;
-  if (auto && !hold) { cam += dt*.045; dirty = true; if (cam >= LEN - viewW()) setAuto(false); }
-  if (!hold && Math.abs(vel) > .01) { cam += vel*dt; vel *= Math.pow(.995, dt); dirty = true; }
-  clamp();
-  if (dirty) { dirty = false; range = draw(); }
-  if (job && (job.n < range[0] - 3 || job.n > range[1] + 3)) { job.c.width = 0; job = null; }
-  if (!job) for (const i of [range[1] + 1, range[0] - 1, range[1] + 2, range[0] - 2, range[1] + 3]) if (i >= 0 && i*CHUNK < LEN && !chunks.has(i)) { job = begin(i*CHUNK, CHUNK); job.n = i; break; }
-  if (job) { work(job, 7); if (job.done) { chunks.set(job.n, job.c); job = null; } }
-  requestAnimationFrame(frame);
+function needle() {
+  if (front < cam - 50 || front > cam + viewW() + 50) return;
+  const y = 300 + 215*Math.sin(clock*.0011) + 30*Math.sin(clock*.0047), k = Math.max(0, Math.min(lag.length - 1, Math.round(y/ROW))), x = rowAt(k), dip = 5*Math.sin(clock*.012);
+  const P = (u, v) => [(u - cam)*S, v*S], line = (p, c, w) => { out.strokeStyle = c; out.lineWidth = w*S; out.lineCap = "round"; out.beginPath(); p.forEach((q, i) => i ? out.lineTo(...P(...q)) : out.moveTo(...P(...q))); out.stroke(); };
+  const eye = [x + 24, y - 12 + dip];
+  line(sp([[x - 3, y],[x + 12, y - 34 + dip],[x + 40, y - 30 + dip],eye]), W.red, 2.2);
+  line([[eye[0] + 3, eye[1] + 4],[eye[0] + 49, eye[1] - 20]], "rgba(40,25,10,.3)", 4); line([eye, [eye[0] + 46, eye[1] - 24]], "#59666b", 4.4); line([[eye[0] + 1, eye[1] - 1],[eye[0] + 44, eye[1] - 24]], "#cfd8d6", 1.8);
+}
+/** Spend a few milliseconds on whatever is needed first. */
+function prepare(ms) {
+  const a = Math.floor(cam/CHUNK), b = Math.floor((cam + viewW())/CHUNK), f = Math.max(0, Math.floor((front - RUN*1.6)/CHUNK)), q = [], end = performance.now() + ms;
+  for (let i = a; i <= b; i++) q.push([behind(i) ? wool_ : drawn, i]);
+  for (let i = Math.max(a, f); i <= Math.min(b + 1, f + 3); i++) q.push([wool_, i]);
+  for (const i of [b + 1, b + 2, a - 1, a - 2]) if (i >= 0) q.push([behind(i) ? wool_ : drawn, i]);
+  for (const [m, i] of q) { const j = piece(m, i); if (j.done) continue; work(j, Math.max(1, end - performance.now())); if (performance.now() > end) return; }
+}
+function advance(dt) {        // the needle stops where the wool is not ready
+  const gap = cam + viewW()*(auto ? .62 : 1) + (auto ? 0 : RUN*1.7) - front;
+  if (front < cam - RUN) front = cam - RUN;
+  if (!auto && gap <= 0) return;
+  let v = .055 + Math.max(0, gap)*(auto ? .00035 : .0011), to = front + v*dt, i = Math.max(0, Math.floor((front - RUN*1.6)/CHUNK));
+  while (i*CHUNK < to + RUN*1.6) { const j = wool_.get(i); if (!(j && j.done) && !(i*CHUNK > cam + viewW() + CHUNK) && (i + 1)*CHUNK > cam) { to = Math.min(to, i*CHUNK - RUN*1.6); break; } i++; }
+  if (to > front) { front = to; clock += dt; }
+}
+function tick(dt) {
+  if (CALM) front = Infinity; else if (!hold || !auto) advance(dt);
+  if (auto && !hold) { const d = (CALM ? cam + dt : front - viewW()*.62) - cam; if (d > 0) cam += Math.min(d, dt*(.06 + d*.002)); }
+  if (!hold && Math.abs(vel) > .01) { cam += vel*dt; vel *= Math.pow(.995, dt); }
+  clamp(); prepare(8); draw(); tell();
+}
+function frame(t) { const dt = Math.min(50, t - last); last = t; tick(dt); requestAnimationFrame(frame); }
+const roman = n => { let o = ""; for (const [v, c] of [[1000,"M"],[900,"CM"],[500,"D"],[400,"CD"],[100,"C"],[90,"XC"],[50,"L"],[40,"XL"],[10,"X"],[9,"IX"],[5,"V"],[4,"IV"],[1,"I"]]) while (n >= v) { o += c; n -= v; } return o; };
+function tell() {             // the war in the middle of the view
+  const x = cam + viewW()*.5; reach(x + 1); const w = wars.find(q => x < q.x1); if (w === told) return; told = w;
+  const who = h => h.n[1] + " of " + h.l[1], t = `War ${roman(w.n + 1)}. ${who(w.A)} against ${who(w.B)}, over ${w.cause}. ${w.win.n[1]} wins.` + (w.guests.length ? ` Also present: ${w.guests.join(" and ")}.` : "");
+  $("war").textContent = t; cv.setAttribute("aria-label", "Endless procedural embroidery in the manner of the Bayeux Tapestry. " + t);
 }
 function setAuto(v) { auto = v; $("auto").setAttribute("aria-pressed", v); }
-function weave(s, keep) {
-  seed = String(s).trim() || "1066"; $("seed").value = seed; plan(seed); wipe();
-  if (!keep) { cam = 0; vel = 0; } clamp();
-  const who = h => h.n[1] + " of " + h.l[1];
-  const t = `${who(war.A)} against ${who(war.B)}, over ${war.cause}. ${war.win.n[1]} wins. Also present: ${war.guests.join(" and ")}.`;
-  $("war").textContent = t; cv.setAttribute("aria-label", "Procedural embroidery in the manner of the Bayeux Tapestry: " + t);
+function weave(s, x = 0) {
+  seed = String(s).trim() || "1066"; $("seed").value = seed; wars = []; told = null; wipe(); cam = x; front = x ? x : -RUN; vel = 0; clamp();
   try { history.replaceState(null, "", "?seed=" + encodeURIComponent(seed)); } catch (e) {}
 }
 cv.addEventListener("pointerdown", e => { hold = { x: e.clientX, t: e.timeStamp }; vel = 0; setAuto(false); cv.setPointerCapture(e.pointerId); cv.classList.add("drag"); });
-cv.addEventListener("pointermove", e => { if (!hold) return; const k = cv.width/cv.clientWidth/S, d = (hold.x - e.clientX)*k, dt = Math.max(1, e.timeStamp - hold.t); cam += d; vel = vel*.6 + d/dt*.4; hold = { x: e.clientX, t: e.timeStamp }; dirty = true; });
+cv.addEventListener("pointermove", e => { if (!hold) return; const k = cv.width/cv.clientWidth/S, d = (hold.x - e.clientX)*k, dt = Math.max(1, e.timeStamp - hold.t); cam += d; vel = vel*.6 + d/dt*.4; hold = { x: e.clientX, t: e.timeStamp }; });
 const up = e => { if (hold && e.timeStamp - hold.t > 80) vel = 0; hold = null; cv.classList.remove("drag"); };
 cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
-cv.addEventListener("wheel", e => { e.preventDefault(); setAuto(false); vel = 0; cam += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY)*(e.deltaMode ? 20 : 1)*.8; dirty = true; }, { passive: false });
-cv.addEventListener("keydown", e => { const d = { ArrowRight: 120, ArrowLeft: -120, PageDown: 700, PageUp: -700, Home: -1e6, End: 1e6 }[e.key]; if (d) { e.preventDefault(); setAuto(false); cam += d; dirty = true; } });
-$("new").onclick = () => weave(Math.floor(Math.random()*1e6));
-$("seed").onchange = e => weave(e.target.value);
-$("auto").onclick = () => { if (!auto && cam >= LEN - viewW() - 1) cam = 0; setAuto(!auto); };
-$("next").onclick = () => { setAuto(false); vel = 0; const max = LEN - viewW(), q = war.at.find(([, x]) => Math.min(x, max) > cam + 5); cam = q ? q[1] : 0; dirty = true; };
-$("link").onclick = async e => { const b = e.target; try { await navigator.clipboard.writeText(location.href); b.textContent = "Copied"; } catch (x) { prompt("Link", location.href); } setTimeout(() => b.textContent = "Copy link", 1500); };
-$("png").onclick = () => {
-  const keep = S; S = Math.min(S, 16000/LEN); pats.clear(); linenPat = null;
-  const c = paint(0, LEN); S = keep; pats.clear(); linenPat = null;
+cv.addEventListener("wheel", e => { e.preventDefault(); setAuto(false); vel = 0; cam += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY)*(e.deltaMode ? 20 : 1)*.8; }, { passive: false });
+cv.addEventListener("keydown", e => { const d = { ArrowRight: 120, ArrowLeft: -120, PageDown: 700, PageUp: -700, Home: -1e9 }[e.key]; if (d) { e.preventDefault(); setAuto(false); cam += d; } });
+$("new").onclick = () => { weave(Math.floor(Math.random()*1e6)); setAuto(true); };
+$("seed").onchange = e => { weave(e.target.value); setAuto(true); };
+$("auto").onclick = () => setAuto(!auto);
+$("next").onclick = () => { vel = 0; reach(cam + 9000); for (const w of wars) for (const [, x] of w.at) if (x > cam + 5) { cam = x; front = Math.max(front, x - RUN); return; } };
+$("link").onclick = async e => { const b = e.target; try { const u = new URL(location.href); u.searchParams.set("seed", seed); if (cam > 1) u.searchParams.set("x", Math.round(cam)); await navigator.clipboard.writeText(u.href); b.textContent = "Copied"; } catch (x) { prompt("Link", location.href); } setTimeout(() => b.textContent = "Copy link", 1500); };
+$("png").onclick = () => {    // the stretch in view, finished, 1800 pixels high
+  const keep = S, x = cam, w = viewW(); S = 3; pats.clear(); linenPat = null;
+  const c = paint(x, w); S = keep; pats.clear(); linenPat = null;
   c.toBlob(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "baieaux-" + seed.replace(/[^\w-]+/g, "_") + ".png"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); c.width = 0; }, "image/png"); };
 addEventListener("resize", size);
-weave(new URLSearchParams(location.search).get("seed") || "1066");
+const query = new URLSearchParams(location.search);
 size();
+weave(query.get("seed") || "1066", Math.min(1e7, Math.max(0, Number(query.get("x")) || 0)));
+setAuto(!CALM);
 requestAnimationFrame(frame);
 </script>
 </body>
