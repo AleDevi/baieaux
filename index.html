@@ -1,0 +1,986 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BAIeaux</title>
+<style>
+  html,body{margin:0;height:100%;background:#1d1a17;color:#e9dcc0;overflow:hidden;
+    font:15px/1.3 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+  body{display:flex;flex-direction:column}
+  #cloth{flex:1;min-height:0;width:100%;display:block;cursor:grab;touch-action:none;outline-offset:-3px}
+  #cloth.drag{cursor:grabbing}
+  footer{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:9px 16px}
+  #war{flex:1 1 300px;min-width:0}
+  button,input{font:inherit;color:inherit;background:#2d2823;border:1px solid #5b5043;border-radius:3px;padding:5px 11px}
+  button{cursor:pointer}
+  button:hover{background:#3d362e}
+  button[aria-pressed=true]{background:#8f3f2b;border-color:#b8624a}
+  input{width:7em}
+  :focus-visible{outline:2px solid #d8b76c;outline-offset:2px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+</style>
+</head>
+<body>
+<canvas id="cloth" tabindex="0" role="img"></canvas>
+<footer>
+  <div id="war" aria-live="polite"></div>
+  <div class="row">
+    <label>Seed <input id="seed" maxlength="40" spellcheck="false"></label>
+    <button id="new">New war</button>
+    <button id="next">Next scene</button>
+    <button id="auto" aria-pressed="false">Unroll</button>
+    <button id="link">Copy link</button>
+    <button id="png">Save PNG</button>
+  </div>
+</footer>
+<script>
+"use strict";
+/* BAIeaux: a procedural embroidery after the Bayeux Tapestry.
+   World units: the cloth is H=600 high. Everything is a polyline, filled with
+   laid-and-couched wool (F) and outlined in stem stitch (S). */
+
+// ---------- randomness ----------
+const hash = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+function RNG(a) {
+  const f = () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  f.r = (a, b) => a + (b - a) * f();
+  f.i = (a, b) => Math.floor(f.r(a, b + 1));
+  f.pick = l => l[Math.floor(f() * l.length)];
+  f.ok = p => f() < p;
+  return f;
+}
+
+// ---------- wool ----------
+const H = 600, TOP = 84, BOT = 516, GROUND = 482, CHUNK = 300;
+const W = { red:"#a8452d", rose:"#bd6a50", gold:"#c6963a", buff:"#d9b973", olive:"#747b42", green:"#4a6a4c",
+            teal:"#3f6d70", blue:"#38566f", navy:"#283a4d", white:"#f1e9d6", linen:"#e2d3b0", ink:"#2c2f35", brown:"#6b452f" };
+const HORSE = ["red","gold","teal","olive","blue","rose","buff","brown"];
+let g, S = 1, R = RNG(1), SKETCH = false, TH = 1, pats = new Map(), linenPat;
+
+const rgb = h => [1,3,5].map(i => parseInt(h.substr(i, 2), 16));
+const tint = (h, k) => "rgb(" + rgb(h).map(v => Math.max(0, Math.min(255, Math.round(v * k)))).join() + ")";
+
+function tile(units, draw) {
+  const c = document.createElement("canvas"), n = Math.round(units * S);
+  c.width = c.height = n;
+  const x = c.getContext("2d"); x.scale(n / units, n / units); draw(x);
+  return { c, k: units / n };
+}
+function wool(name, ang) {
+  ang = Math.round(ang * 10) / 10;
+  const key = name + ang + "/" + TH;
+  if (pats.has(key)) return pats.get(key);
+  let t = pats.get("t" + name);
+  if (!t) {
+    const r = RNG(hash(name)), col = W[name];
+    if (name === "mail") t = tile(16, x => {          // ring mail, as drawn on the original
+      x.fillStyle = W.linen; x.fillRect(0, 0, 16, 16);
+      x.strokeStyle = W.ink; x.lineWidth = 1.25;
+      for (const [a, b] of [[4,4],[12,12]]) { x.beginPath(); x.arc(a, b, 3.1, 0, 7); x.stroke(); }
+      x.strokeStyle = W.blue;
+      for (const [a, b] of [[12,4],[4,12]]) { x.beginPath(); x.arc(a, b, 3.1, 0, 7); x.stroke(); }
+    });
+    else if (name.startsWith("scale")) t = tile(16, x => {          // scale armour
+      x.fillStyle = col; x.fillRect(0, 0, 16, 16);
+      for (let y = -8; y <= 16; y += 4) for (let i = -8; i <= 16; i += 8) { x.beginPath(); x.arc(i + (y / 4 & 1)*4, y, 4, 0, Math.PI); x.fillStyle = tint(col, (y / 4 & 1) ? 1.12 : .93); x.fill(); x.strokeStyle = W.ink; x.lineWidth = 1; x.stroke(); }
+    });
+    else if (name === "quilt") t = tile(16, x => {                  // padded coat
+      x.fillStyle = col; x.fillRect(0, 0, 16, 16); x.strokeStyle = W.brown; x.lineWidth = 1.3; x.beginPath();
+      for (let i = -16; i <= 32; i += 8) { x.moveTo(i, 0); x.lineTo(i + 16, 16); x.moveTo(i, 0); x.lineTo(i - 16, 16); } x.stroke();
+    });
+    else t = tile(60, x => {
+      for (let y = 0; y < 60; y += 2.5) {             // laid threads
+        x.fillStyle = tint(col, r.r(.9, 1.08)); x.fillRect(0, y, 60, 2.5);
+        x.fillStyle = "rgba(255,245,215,.17)"; x.fillRect(0, y + .5, 60, .7);
+        x.fillStyle = "rgba(25,12,5,.27)"; x.fillRect(0, y + 1.95, 60, .55);
+      }
+      for (let i = 0; i < 60; i += 12) {              // couching threads, tied down
+        x.fillStyle = "rgba(25,12,5,.28)"; x.fillRect(i + 1.6, 0, .7, 60);
+        x.fillStyle = tint(col, 1.16); x.fillRect(i, 0, 1.6, 60);
+        x.fillStyle = "rgba(25,12,5,.4)";
+        for (let y = (i / 12 % 2) * 5; y < 60; y += 10) x.fillRect(i - .4, y, 2.4, .9);
+      }
+    });
+    pats.set("t" + name, t);
+  }
+  const p = g.createPattern(t.c, "repeat");
+  p.setTransform(new DOMMatrix().rotate(ang * 180 / Math.PI).scale(t.k / TH));
+  pats.set(key, p);
+  return p;
+}
+const trace = (p, closed) => { g.beginPath(); g.moveTo(p[0][0], p[0][1]); for (let i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]); if (closed) g.closePath(); };
+
+/** Fill a polygon with laid work; ang is the thread direction. */
+function F(p, col, ang = 0) {
+  if (SKETCH) return;
+  g.save(); g.translate(.8/TH, 1.3/TH); g.fillStyle = "rgba(60,40,20,.28)"; trace(p, 1); g.fill(); g.restore();
+  trace(p, 1); g.fillStyle = col === "linen" ? linenPat : wool(col, ang); g.fill();
+}
+/** Stem stitch along a polyline. */
+function S_(p, col = "ink", w = 2.3, closed = false) {
+  w /= TH;
+  if (closed) p = p.concat([p[0]]);
+  if (SKETCH) { g.strokeStyle = "rgba(70,62,55,.6)"; g.lineWidth = 1/TH; g.setLineDash([5/TH, 2.5/TH]); trace(p); g.stroke(); g.setLineDash([]); return; }
+  g.lineCap = "round"; g.lineJoin = "round";
+  g.save(); g.translate(.5, .9); g.strokeStyle = "rgba(60,40,20,.25)"; g.lineWidth = w + .5; trace(p); g.stroke(); g.restore();
+  const L = 2.3 * w, q = [];
+  let d = 0;
+  for (let i = 1; i < p.length; i++) {
+    const [ax, ay] = p[i-1], [bx, by] = p[i], l = Math.hypot(bx - ax, by - ay);
+    if (!l) continue;
+    while (d <= l) { const t = d / l; q.push([ax + (bx-ax)*t, ay + (by-ay)*t]); d += L; }
+    d -= l;
+  }
+  q.push(p[p.length - 1]);
+  const sh = [[], [], []];
+  for (let i = 1; i < q.length; i++) sh[Math.floor(R() * 3)].push(i);
+  g.lineWidth = w * .86;
+  sh.forEach((l, k) => {
+    g.strokeStyle = tint(W[col], [.85, 1.05, 1.3][k]); g.beginPath();
+    for (const i of l) {
+      const a = q[i-1], b = q[i], dx = b[0]-a[0], dy = b[1]-a[1], m = Math.hypot(dx, dy) || 1, o = w * .2;
+      g.moveTo(a[0] - dy/m*o, a[1] + dx/m*o); g.lineTo(b[0] + dy/m*o + dx*.12, b[1] - dx/m*o + dy*.12);
+    }
+    g.stroke();
+  });
+}
+const FS = (p, col, ang = 0, line = "ink", w = 2.3) => { F(p, col, ang); S_(p, line, w, true); };
+
+// ---------- geometry ----------
+/** Smooth curve through points; a third element of 1 makes that point a corner. */
+function sp(pts, closed = false, n = 7) {
+  const N = pts.length, o = [], at = i => closed ? pts[(i + N) % N] : pts[Math.max(0, Math.min(N - 1, i))];
+  const tan = i => { if (at(i)[2]) return [0, 0]; const a = at(i-1), b = at(i+1); return [(b[0]-a[0])/2, (b[1]-a[1])/2]; };
+  for (let i = 0; i < (closed ? N : N - 1); i++) {
+    const a = at(i), b = at(i+1), u = tan(i), v = tan(i+1);
+    for (let k = 0; k < n; k++) {
+      const t = k/n, t2 = t*t, t3 = t2*t, h1 = 2*t3-3*t2+1, h2 = t3-2*t2+t, h3 = 3*t2-2*t3, h4 = t3-t2;
+      o.push([h1*a[0]+h2*u[0]+h3*b[0]+h4*v[0], h1*a[1]+h2*u[1]+h3*b[1]+h4*v[1]]);
+    }
+  }
+  if (!closed) o.push(pts[N-1].slice(0, 2));
+  return o;
+}
+/** Tapered limb around a centre line. */
+function limb(pts, ws, caps = 1) {
+  const n = 6, c = sp(pts.map(p => [p[0], p[1]]), false, n), l = [], r = [];
+  c.forEach((p, i) => {
+    const a = c[Math.max(0, i-1)], b = c[Math.min(c.length-1, i+1)], dx = b[0]-a[0], dy = b[1]-a[1], m = Math.hypot(dx, dy) || 1;
+    const k = i/n, j = Math.min(ws.length-2, Math.floor(k)), w = (ws[j] + (ws[j+1]-ws[j])*(k-j))/2;
+    l.push([p[0]-dy/m*w, p[1]+dx/m*w]); r.push([p[0]+dy/m*w, p[1]-dx/m*w]);
+  });
+  const cap = (a, b) => { const mx = (a[0]+b[0])/2, my = (a[1]+b[1])/2, vx = a[0]-mx, vy = a[1]-my;
+    return [.6, 0, -.6].map(s => { const t = s * Math.PI/2, f = Math.cos(t); return [mx + vx*Math.sin(t) + vy*f, my + vy*Math.sin(t) - vx*f]; }); };
+  const e = l.length - 1;
+  return caps ? [...l, ...cap(l[e], r[e]), ...r.reverse(), ...cap(r[e], l[0])] : [...l, ...r.reverse()];
+}
+const rot = (p, o, a) => { const c = Math.cos(a), s = Math.sin(a), x = p[0]-o[0], y = p[1]-o[1]; return [o[0]+x*c-y*s, o[1]+x*s+y*c, p[2]]; };
+const ell = (x, y, a, b = a, n = 20) => Array.from({ length: n }, (_, i) => [x + a*Math.cos(i/n*2*Math.PI), y + b*Math.sin(i/n*2*Math.PI)]);
+const inT = (x, y, a, sx, sy, fn) => { g.save(); g.translate(x, y); g.rotate(a); g.scale(sx, sy); fn(); g.restore(); };
+function clipTo(p, fn) { if (SKETCH) return; g.save(); trace(p, 1); g.clip(); fn(); g.restore(); }
+
+// ---------- horses ----------
+const LEGS = {
+  walk:   [[[-60,-94],[-54,-64],[-72,-36],[-67,-9]], [[-50,-92],[-36,-64],[-45,-37],[-34,-9]], [[56,-94],[60,-62],[64,-37],[60,-9]], [[60,-94],[84,-76],[104,-58],[96,-32]]],
+  amble:  [[[-60,-94],[-58,-64],[-82,-38],[-86,-10]], [[-50,-92],[-34,-66],[-38,-38],[-22,-10]], [[56,-94],[70,-64],[80,-38],[86,-10]], [[60,-94],[58,-64],[56,-38],[42,-14]]],
+  gallop: [[[-60,-94],[-64,-64],[-94,-46],[-112,-20]], [[-50,-92],[-46,-64],[-74,-42],[-88,-12]], [[56,-94],[84,-72],[112,-64],[130,-40]], [[60,-96],[92,-86],[122,-82],[144,-64]]],
+  rear:   [[[-60,-94],[-50,-64],[-70,-38],[-62,-9]], [[-50,-92],[-34,-64],[-50,-38],[-40,-9]], [[56,-98],[82,-92],[104,-104],[112,-80]], [[58,-98],[78,-78],[104,-76],[104,-50]]]
+};
+function horseLeg(p, col, line, front) {
+  const [h, k, c, f] = p;
+  const d = [f[0]-c[0], f[1]-c[1]], m = Math.hypot(...d), u = [d[0]/m, d[1]/m], v = [-u[1], u[0]], s = v[0] < 0 ? -1 : 1;
+  const e = (a, b) => [f[0]+u[0]*a+v[0]*b*s, f[1]+u[1]*a+v[1]*b*s];
+  FS([e(-1,-4), e(-2,4), e(8,10), e(9,-5)], "ink", 0, "ink", 1.6);
+  FS(limb(p, front ? [26,17,9.5,7.5] : [34,24,10.5,7.5]), col, Math.atan2(k[1]-h[1], k[0]-h[0]), line, 2);
+}
+function horse({ c, c2, line = "ink", pose = "walk", neck = 0, saddle = "red" }) {
+  const L = LEGS[pose], o = [44,-104], nk = p => rot(p, o, neck);
+  horseLeg(L[1], c2, line, 0); horseLeg(L[3], c2, line, 1);
+  // tail
+  const fly = pose === "gallop" ? 1 : 0;
+  FS(sp([[-74,-112,1],[-98,-112 - fly*8],[-114,-84 - fly*26],[-116 - fly*28,-48 - fly*40,1],[-104 - fly*10,-58 - fly*22],[-100 - fly*4,-82 - fly*8],[-76,-98,1]], true), c2 === "ink" ? "brown" : c2, 1.9, line, 2);
+  horseLeg(L[0], c, line, 0); horseLeg(L[2], c, line, 1);
+  const body = sp([[-82,-104],[-70,-119],[-42,-120],[0,-113],[34,-121], nk([54,-144]), nk([74,-170]), nk([92,-180]), nk([106,-174]), nk([122,-152]), nk([131,-139]), nk([127,-131]), nk([117,-133]), nk([104,-146]), nk([93,-147]), nk([85,-128]), [78,-102],[64,-82],[26,-72],[-24,-77],[-52,-72],[-76,-82]], true);
+  FS(body, c, .06, line);
+  if (arguments[0].cloth) {
+    const h = arguments[0].h, cl = [[-80,-108,1],[-56,-119],[0,-113],[34,-120],[64,-124],[80,-104,1],[78,-62]]; for (let i = 0; i <= 8; i++) cl.push([72 - i*19, i % 2 ? -44 : -54, 0]); cl.push([-88,-70]);
+    const p = sp(cl, true, 5); F(p, h.c1, 1.57); clipTo(p, () => { for (let x = -70; x < 80; x += 30) for (let y = -100; y < -50; y += 26) inT(x + (y > -90 ? 14 : 0), y, 0, 1, 1, () => { S_([[-6,0],[6,0]], h.c2, 3); S_([[0,-6],[0,6]], h.c2, 3); }); }); S_(p, "ink", 2.4, true);
+  }
+  // thigh and shoulder contours, as on the original
+  if (!arguments[0].cloth) { S_(sp([[-36,-112],[-30,-94],[-44,-78]]), c2, 2); S_(sp([[46,-112],[40,-94],[52,-80]]), c2, 2); }
+  // mane
+  const mn = []; for (let i = 0; i <= 6; i++) { const t = i/6; mn.push(nk([38 + t*52, -122 - t*59])); }
+  for (let i = 0; i < 6; i++) { const a = mn[i], b = mn[i+1]; FS(sp([[a[0],a[1],1],[(a[0]+b[0])/2-9,(a[1]+b[1])/2-6],[b[0]-5,b[1]-5],[b[0],b[1],1],[(a[0]+b[0])/2+6,(a[1]+b[1])/2+6]], true, 4), c2, .9, line, 1.5); }
+  FS([nk([86,-178]), nk([89,-195]), nk([97,-179])], c, 1.5, line, 1.7);
+  S_([nk([105,-164]), nk([109,-162])], "ink", 2.6); S_([nk([124,-139]), nk([126,-137])], "ink", 2);
+  S_(sp([nk([93,-149]), nk([99,-158]), nk([96,-170])]), line, 1.7);
+  // harness
+  S_([nk([119,-157]), nk([113,-139])], "red", 2); S_(sp([nk([93,-178]), nk([100,-164]), nk([115,-142])]), "red", 1.8);
+  S_(sp([[34,-112],[60,-106],[80,-110]]), saddle, 2.6);
+  S_([[4,-113],[6,-74]], saddle, 2.6);
+  FS(sp([[-24,-113,1],[-28,-132],[-20,-130],[-10,-121],[14,-121],[22,-134],[29,-134],[26,-113,1],[2,-108]], true), saddle, 0, "ink", 2);
+  return nk([115,-139]);
+}
+
+// ---------- people ----------
+/** o.hat: cone, kettle, great, crown, mitre, hood, jester, or none. o.beast: an animal head instead. */
+function head(o) {
+  if (o.beast) return animalHead(o.beast, o.fur || "buff", o.fur2 || "rose", o.hat, o.helm);
+  const { helm, mail = true, hair = "red", eye = true, beard } = o, hat = o.hat === undefined ? (helm ? "cone" : null) : o.hat;
+  if (hat === "hood") FS(sp([[4,-13],[-8,-17],[-22,-9,1],[-13,2],[-14,19],[9,19],[8,10],[-2,4],[-1,-6],[7,-9]], true), o.hood || "brown", 1.3, "ink", 1.8);
+  else if (mail) FS(sp([[-9,-8],[-13,4],[-13,19],[8,19],[9,12],[6,-8]], true), "mail", 0, "ink", 1.6);
+  else FS(sp([[6,-12],[-6,-13],[-12,-4], ...(o.long ? [[-14,12],[-15,26],[-6,24]] : [[-10,8]]), [-3,4],[2,-6]], true), hair, 1.3, "ink", 1.6);
+  const f = sp([[-5,-9],[-6,4],[-1,11],[5,13],[9,9],[8.5,5],[13.5,1.5],[9.5,-4],[9,-10]], true, 5);
+  F(f, "linen"); S_(f, "ink", 1.4, true);
+  if (beard) FS(sp([[-6,3,1],[-3,14],[3,25,1],[9,13],[10,6,1],[4,8]], true, 5), beard, 1.5, "ink", 1.5);
+  if (eye) { S_([[3,-3.5],[8,-3.5]], "ink", 1.1); S_([[5.6,-1.6],[6.2,-1.4]], "navy", 1.9); } else S_([[3,-2],[8,-1]], "ink", 1.3);
+  S_([[4.5,6.6],[8.5,6]], "red", 1.2);
+  headgear(hat, helm || "gold");
+}
+function headgear(hat, c) {
+  if (hat === "cone") { FS(sp([[-11,-7,1],[-8,-19],[2,-33,1],[9,-19],[12,-7,1]], true), c, 1.4, "ink", 2); S_([[-11,-7],[13,-7]], "ink", 2.6); S_([[12.5,-7],[13.5,3]], "ink", 2.4); S_([[2,-31],[2,-9]], "ink", 1.3); }
+  if (hat === "kettle") { FS(sp([[-10,-8],[-7,-21],[3,-24],[11,-18],[13,-8]], true), c, 0, "ink", 2); FS(sp([[-19,-4],[0,-10],[22,-4],[0,-5]], true), c, 0, "ink", 1.8); }
+  if (hat === "great") { FS([[-13,-22],[13,-22],[15,10],[4,16],[-12,11]], c, 0, "ink", 2.2); S_([[1,-6],[15,-5]], "ink", 3); S_([[7,-20],[8,13]], "gold", 2.2); S_([[-8,5],[-7,5]], "ink", 2); S_([[-3,8],[-2,8]], "ink", 2); }
+  if (hat === "crown") { FS([[-12,-6],[-14,-24],[-6,-15],[1,-28],[8,-15],[15,-24],[13,-6]], "gold", 0, "ink", 2); for (const x of [-7, 1, 8]) F(ell(x,-10,2.2), "red"); }
+  if (hat === "mitre") { FS(sp([[-11,-6,1],[-14,-22],[0,-42,1],[14,-22],[12,-6,1]], true), "white", 1.57, "ink", 2); S_([[0,-38],[0,-8]], "gold", 2.8); S_([[-11,-9],[12,-9]], "red", 3); }
+  if (hat === "jester") { for (const [x, y, c1] of [[-22,-16,"red"],[22,-18,"green"],[0,-34,"gold"]]) { FS(sp([[-10,-6,1],[x*.6 - 4,y],[x,y + 4,1],[x*.6 + 5,y + 9],[11,-6,1]], true), c1, 1, "ink", 1.7); F(ell(x, y + 5, 3), "gold"); S_(ell(x, y + 5, 3, 3, 8), "ink", 1, true); } }
+}
+function animalHead(kind, c, c2, hat, helm) {
+  const ear = (p, w, col = c) => FS(limb(p, w), col, 1.4, "ink", 1.5);
+  const M = { hare:[[-4,16],[-2,1],[7,-3],[16,1],[13,17,15,8]], fox:[[-4,16],[-2,0],[8,-2],[23,5],[13,19,14,3]], cat:[[-4,16],[0,-1],[6,-1],[11,2],[13,23,21,11]],
+              dog:[[-4,16],[-2,0],[9,-3],[20,2],[13,18,14,10]], donkey:[[-4,16],[-2,0],[10,2],[24,12],[13,18,15,13]], pig:[[-4,16],[-1,0],[9,1],[18,3],[15,21,17,11]], goat:[[-4,16],[-2,0],[10,3],[21,9],[12,17,12,9]] }[kind];
+  if (kind === "hare") { ear([[-4,-5],[-11,-19],[-13,-35]], [5,8,3], c2); ear([[2,-6],[0,-21],[4,-37]], [5,8,3]); }
+  if (kind === "donkey") { ear([[-5,-6],[-12,-17],[-13,-31]], [5,9,3], c2); ear([[1,-7],[1,-19],[6,-32]], [5,9,3]); }
+  if (kind === "goat") for (const o of [0, 5]) S_(sp([[0 + o,-6],[-4 + o,-20],[-15 + o,-26],[-21 + o,-18]]), o ? "brown" : "ink", 3.4);
+  FS(limb(M.slice(0, 4), M[4]), c, .3, "ink", 1.9);
+  if (kind === "fox" || kind === "cat") for (const x of [-7, 4]) FS([[x - 3,-5],[x,-21],[x + 7,-7]], x < 0 ? c2 : c, 1.5, "ink", 1.5);
+  if (kind === "fox") FS(sp([[2,3],[14,4],[21,7],[8,11],[0,12]], true, 4), "white", 0, "ink", 1.1);
+  if (kind === "cat") for (const y of [1, 5]) S_([[9,y],[25,y*2 - 5]], "ink", 1);
+  if (kind === "dog") FS(sp([[-3,-8],[-12,-2],[-11,12],[-4,9],[0,-3]], true, 4), c2, 1.5, "ink", 1.5);
+  if (kind === "pig") { FS(ell(19,3,3.5,6,10), "rose", 0, "ink", 1.4); FS([[-5,-8],[-4,-20],[6,-9]], c2, 1.3, "ink", 1.4); }
+  if (kind === "goat") FS(sp([[14,14,1],[15,28,1],[20,13,1]], true, 3), c2, 1.5, "ink", 1.3);
+  if (kind === "hare") S_([[15,6],[15,10]], "white", 2.6);
+  if (kind === "donkey") S_([[26,10],[27,12]], "ink", 2);
+  S_(ell(6,-4,2.2,2.2,8), "ink", 1.3, true);
+  if (hat) { g.save(); g.translate(-1,-3); g.scale(.85,.85); headgear(hat, helm || "gold"); g.restore(); }
+}
+const KITE = sp([[0,-34],[14,-28],[18,-10],[12,14],[0,46,1],[-12,14],[-18,-10],[-14,-28]], true);
+function charge(h) {
+  const c = h.c2;
+  if (h.ch === 0) { S_([[0,-30],[0,40]], c, 5); S_([[-16,-9],[16,-9]], c, 5); }
+  if (h.ch === 1) for (let y = -22; y < 34; y += 13) S_(sp([[-18,y],[-9,y-5],[0,y],[9,y+5],[18,y]]), c, 4);
+  if (h.ch === 2) { S_([[-15,-28],[13,22]], c, 5); S_([[15,-28],[-13,22]], c, 5); }
+  if (h.ch === 3) for (const [x, y] of [[0,-22],[-9,-8],[9,-8],[0,6],[0,24]]) { F(ell(x, y, 4.4), c); S_(ell(x, y, 4.4), "ink", 1.1, true); }
+  if (h.ch === 4) for (let y = -8; y < 40; y += 15) S_([[-18,y+8],[0,y-9],[18,y+8]], c, 4.6);
+  if (h.ch === 5) { S_(sp([[8,-20],[-7,-18],[-4,-4],[7,4],[3,17],[-6,14]]), c, 4.6); S_([[8,-20],[14,-16]], c, 3); S_([[-2,-6],[-12,-12]], c, 3); S_([[2,0],[12,-5]], c, 3); }
+}
+function shield(h, x, y, a, s = 1) { inT(x, y, a, s, s, () => { F(KITE, h.c1, 1.57); clipTo(KITE, () => charge(h)); S_(KITE, "ink", 3, true); F(ell(0,-9,3.4), "gold"); S_(ell(0,-9,3.4), "ink", 1.2, true); }); }
+function arm(a, b, c, col, hand = "linen") {
+  FS(limb([a, b, c], [13,11,8]), col, Math.atan2(c[1]-b[1], c[0]-b[0]), "ink", 1.8);
+  const h = ell(c[0], c[1], 5, 4.6, 12); F(h, hand); S_(h, "ink", 1.4, true);
+}
+function pole(a, b, h, flag) {
+  S_([a, b], "brown", 3.2);
+  const d = Math.atan2(b[1]-a[1], b[0]-a[0]);
+  inT(b[0], b[1], d, 1, 1, () => FS([[-2,-4],[16,0],[-2,4]], "teal", 0, "ink", 1.5));
+  if (flag) inT(b[0], b[1], d, 1, 1, () => {
+    const s = Math.cos(d) > .35 ? 1 : -1;       // pennon hangs on the trailing side
+    const p = sp([[-8,0,1],[-8,s*-30,1],[-17,s*-38],[-13,s*-52,1],[-22,s*-42],[-27,s*-56,1],[-31,s*-42],[-40,s*-50,1],[-36,s*-30],[-36,0,1]], true, 5);
+    FS(p, h.c1, 1.57, "ink", 1.8); S_([[-22,s*-6],[-22,s*-25]], h.c2, 3); S_([[-31,s*-15],[-13,s*-15]], h.c2, 3);
+  });
+}
+const sword = (a, ang) => inT(a[0], a[1], ang, 1, 1, () => { FS([[4,-3],[50,-1.8],[57,0],[50,1.8],[4,3]], "white", 0, "ink", 1.5); S_([[4,-9],[4,9]], "gold", 3.4); S_([[-7,0],[3,0]], "brown", 3.4); });
+const horn = (x, y, a, s = 1) => inT(x, y, a, s, s, () => { FS(limb([[0,0],[20,1],[38,-7],[48,-20]], [3,6,11,18], 0), "gold", .2, "ink", 1.8); S_([[14,-3],[15,5]], "red", 2); S_([[30,-9],[35,2]], "red", 2); });
+
+/** Mounted knight, facing right, origin on the ground under the saddle. */
+function knight(k) {
+  const { h, act = "up", near = false, coat = "mail" } = k;
+  const bit = horse(k);
+  const lean = act === "couch" ? .1 : act === "flee" ? .2 : 0;
+  g.save(); g.translate(0,-118); g.rotate(lean); g.translate(0,118);
+  const A = { up:[[16,-146],[31,-142]], couch:[[-10,-144],[18,-143]], throw:[[-18,-178],[6,-204]], sword:[[14,-186],[26,-206]], flee:[[16,-148],[34,-136]], horn:[[18,-152],[22,-176]], point:[[20,-168],[46,-182]] }[act];
+  const weapon = () => {
+    if (act === "up") pole([27,-92],[41,-262], h, k.flag);
+    if (act === "couch") pole([-62,-136],[128,-150], h, k.flag);
+    if (act === "throw") pole([-72,-220],[92,-186], h, 0);
+    if (act === "sword") sword([26,-206], -.95);
+    if (act === "horn") horn(16,-178, -.25);
+    if (act === "point") S_([[48,-183],[58,-188]], "ink", 2);
+  };
+  if (k.cape) { const fly = k.pose === "gallop" ? 1 : 0;
+    FS(sp([[-2,-168,1],[-30,-158],[-60 - fly*28,-150 - fly*10],[-72 - fly*36,-118 - fly*24,1],[-54 - fly*20,-112 - fly*10],[-44,-94 - fly*16,1],[-28,-104],[-12,-112,1]], true), k.cape, 2.4, "ink", 2.2);
+    S_(sp([[-8,-158],[-32,-140],[-56 - fly*20,-122 - fly*14]]), "gold", 2); }
+  if (near) { weapon(); arm([2,-162], ...A, coat); } else if (!k.bare) shield(h, 36,-146, -.12, .95);
+  S_(sp([bit, [70,-124], [36,-132]]), "ink", 1.7);          // reins
+  FS(limb([[4,-118],[15,-92],[13,-64]], [19,14,9]), k.hose, 1.4, "ink", 2);
+  FS(sp([[8,-70,1],[17,-70,1],[32,-61],[31,-57,1],[8,-57,1]], true, 4), "brown", 0, "ink", 1.8);
+  S_([[8,-112],[15,-54],[25,-54]], "ink", 1.6);
+  FS(sp([[-11,-166],[-16,-140],[-17,-114],[-7,-90,1],[27,-92,1],[22,-114],[16,-140],[14,-165],[2,-171]], true), coat, 0, "ink", 2.2);
+  S_([[-16,-124],[19,-124]], "red", 3);
+  if (k.surcoat) { const p = sp([[-9,-164,1],[-13,-140],[-14,-126,1],[17,-126,1],[14,-140],[11,-164,1]], true); FS(p, h.c1, 1.57, "ink", 1.8); S_([[1,-160],[1,-130]], h.c2, 4); S_([[-11,-146],[13,-146]], h.c2, 4); }
+  inT(4,-184, 0, act === "flee" ? -1 : 1, 1, () => head(k));
+  if (near && !k.bare) shield(h, 12,-138, .12, 1);
+  if (!near) { weapon(); arm([-2,-160], ...A, coat); }
+  g.restore();
+}
+
+/** Person (or beast) on foot, facing right, origin between the feet. */
+function foot(k) {
+  const { h, act = "spear", near = false, hose = "red", tunic, robe, step = 12 } = k, mail = !tunic && !robe, col = robe || tunic || k.coat || "mail", skin = k.beast ? k.fur : "linen";
+  const leg = (x, c) => { FS(limb([[x*.25,-62],[x*.8,-34],[x,-8]], [15,12,7.5]), c, 1.5, "ink", 1.8); FS(sp([[x-5,-9,1],[x+5,-9,1],[x+17,-2],[x+16,1,1],[x-5,1,1]], true, 4), k.beast ? skin : "brown", 0, "ink", 1.6); };
+  const A = { spear:[[-16,-104],[8,-92]], axe:[[-6,-138],[-18,-158]], club:[[-6,-138],[-14,-160]], point:[[18,-104],[40,-118]], hold:[[10,-90],[24,-100]], fork:[[-12,-96],[14,-90]], sword:[[12,-128],[22,-148]], horn:[[16,-106],[20,-124]], drink:[[14,-94],[26,-112]], up:[[12,-132],[18,-156]], none:[[8,-88],[12,-68]] }[act] || [[10,-90],[24,-100]];
+  const weapon = () => {
+    if (act === "spear") pole([-58,-84],[82,-104], h, 0);
+    if (act === "hold") pole([22,0],[27,-196], h, k.flag);
+    if (act === "axe") { S_([[2,-132],[-44,-186]], "brown", 3.4); inT(-40,-182, -2.28, 1, 1, () => FS(sp([[-6,0,1],[-12,20],[4,26],[18,20],[8,0,1]], true, 5), "teal", 1.5, "ink", 1.9)); }
+    if (act === "sword") sword([22,-148], -.8);
+    if (act === "fork") { S_([[-56,-70],[58,-102]], "brown", 3.2); for (const d of [-9, 0, 9]) S_([[58,-102],[60 + Math.abs(d)*.2,-102 + d],[82,-108 + d]], "teal", 2.4); }
+    if (act === "crosier") { S_([[24,0],[24,-158]], "gold", 3.4); S_(sp([[24,-158],[26,-182],[44,-184],[46,-168],[36,-164]]), "gold", 3.4); }
+    if (act === "horn") horn(15,-127, -.3);
+    if (act === "drink") { FS(sp([[18,-126,1],[21,-114],[31,-114],[34,-126,1]], true, 4), "gold", 0, "ink", 1.6); S_([[26,-113],[26,-105]], "gold", 3); }
+    if (act === "club") inT(-12,-150, -.75, 1, 1, () => { S_([[0,26],[0,-12]], "brown", 5); inT(0,-8, 0, 1, 1, () => fir(null, 88, "green", "olive")); });
+  };
+  if (k.cape) FS(sp([[-2,-118,1],[-20,-104],[-30,-66],[-36,-24,1],[-22,-30],[-10,-22,1],[0,-70]], true), k.cape, 1.7, "ink", 2);
+  if (k.tail) S_(sp([[-12,-52],[-30,-48],[-36,-64],[-30,-76]]), skin, 4.4);
+  if (!robe) { leg(-step, hose); leg(step, k.hose2 || hose); }
+  if (act === "bow") { arm([4,-110],[22,-112],[42,-112], col, skin);
+    S_(sp([[30,-150],[42,-138],[47,-112],[42,-86],[30,-74]]), "brown", 3.4); S_([[30,-150],[-4,-112],[30,-74]], "ink", 1.2); S_([[-4,-112],[58,-112]], "brown", 2); FS([[56,-115],[65,-112],[56,-109]], "teal", 0, "ink", 1.2); }
+  const armed = (mail || k.armed) && !["bow","axe","club","horn","fork","crosier"].includes(act);
+  if (near) { weapon(); if (act !== "bow") arm([4,-110], ...A, col, skin); } else if (armed) shield(h, 22,-86, -.1, .95);
+  if (robe) { FS(sp([[-10,-116],[-14,-86],[-20,-40],[-27,0,1],[28,0,1],[19,-40],[14,-86],[12,-115],[1,-120]], true), col, 1.5, "ink", 2.2); S_(sp([[-6,-66],[-9,-34],[-12,-4]]), "ink", 1.5); S_(sp([[6,-66],[10,-34],[13,-4]]), "ink", 1.5); S_([[-25,-5],[26,-5]], "gold", 3); if (k.stole) { S_([[2,-114],[5,-12]], k.stole, 5); } }
+  else FS(sp([[-10,-116],[-13,-90],[-13,-70],[-20,-40,1],[19,-40,1],[13,-70],[13,-90],[12,-115],[1,-120]], true), col, tunic ? 1.5 : 0, "ink", 2.2);
+  S_([[-13,-74],[13,-74]], "gold", 3);
+  if (tunic) S_([[-18,-45],[18,-45]], "gold", 2.4);
+  inT(3,-133, 0, k.back ? -1 : 1, 1, () => head({ ...k, helm: mail || k.armed ? k.helm || "gold" : k.helm, mail: mail && !k.beast, eye: !k.dead }));
+  if (near && armed) shield(h, 8,-84, .1, .95);
+  else if (!near) { weapon(); if (act !== "none" && act !== "bow") arm([-4,-109], ...A, col, skin); }
+  if (act === "bow") arm([-4,-109],[-24,-110],[-4,-112], col, skin);
+  if (act === "point") { S_([[42,-120],[52,-124]], "ink", 2); if (!mail) arm([3,-109],[16,-92],[30,-84], col, skin); }
+}
+/** The dead, who always win in the end. */
+function skeleton(k) {
+  const b = (p, w = 5) => FS(limb(p, p.map(() => w)), "white", 1.2, "ink", 1.5), { act = "scythe", ride } = k;
+  const weapon = () => {
+    if (act === "scythe") { S_([[-6,-40],[38,-186]], "brown", 3.4); FS(sp([[36,-184,1],[70,-190],[104,-160,1],[74,-176],[38,-174,1]], true), "teal", .2, "ink", 1.8); }
+    if (act === "spear") pole([-58,-84],[82,-104], k.h, 0);
+    if (act === "horn") horn(15,-127, -.3);
+  };
+  if (k.cape) FS(sp([[-2,-118,1],[-24,-104],[-40,-66],[-56,-44,1],[-34,-42],[-24,-28,1],[-4,-70]], true), k.cape, 1.9, "ink", 2);
+  if (ride) { b([[0,-58],[20,-40],[14,-12]]); b([[14,-10],[26,-8]], 4); } else { const s = k.step || 12; b([[-3,-58],[-s*.5,-32],[-s,-4]]); b([[-s,-3],[-s + 13,-1]], 4); b([[3,-58],[s*1.2,-34],[s,-4]]); b([[s,-3],[s + 13,-1]], 4); }
+  FS(sp([[-12,-66],[0,-60],[12,-66],[6,-54],[-6,-54]], true), "white", 0, "ink", 1.6);
+  S_([[0,-118],[-1,-62]], "ink", 4.4); S_([[0,-118],[-1,-62]], "white", 2.6);
+  for (let i = 0; i < 5; i++) { const y = -110 + i*8, w = 13 - i; S_(sp([[-w,y - 2],[0,y + 4],[w,y - 2]]), "ink", 3.4); S_(sp([[-w,y - 2],[0,y + 4],[w,y - 2]]), "white", 1.9); }
+  const f = sp([[-11,-136],[-8,-148],[3,-151],[13,-143],[12,-133],[11,-122],[2,-121],[0,-129],[-8,-129]], true, 5); FS(f, "white", .4, "ink", 1.8);
+  FS(ell(6,-138,3.4,3.4,10), "ink", 0, "ink", 1); S_([[4,-126],[11,-126]], "ink", 1.5); S_([[7,-128],[7,-123]], "ink", 1);
+  if (k.hat) inT(3,-135, 0, 1, 1, () => headgear(k.hat, "gold"));
+  weapon();
+  b(act === "spear" ? [[-6,-110],[-18,-98],[8,-92]] : act === "horn" ? [[-4,-110],[16,-102],[20,-122]] : [[-6,-110],[10,-92],[16,-112]], 4.4);
+}
+// ---------- beasts ----------
+function beast(kind, c, c2) {
+  const big = kind === "cow", hare = kind === "hare", ibex = kind === "ibex";
+  const lg = (p, k) => FS(limb(p, hare ? [12,7,4] : [13,7,5]), k, 1.5, "ink", 1.6);
+  const hop = hare || kind === "wolf" ? 6 : 0;
+  lg([[-14,-24],[-12,-13],[-10 - hop,-1]], c2); lg([[18,-24],[24 + hop,-14],[25 + hop*2,-2 - hop*.6]], c2);
+  if (kind === "lion") { S_(sp([[-24,-28],[-36,-24],[-38,-40],[-28,-46],[-32,-56]]), c, 3.6); FS(sp([[-32,-54],[-39,-62],[-30,-68],[-25,-60]], true, 4), c2, 1, "ink", 1.5); }
+  else if (big) { S_(sp([[-26,-34],[-33,-28],[-32,-12]]), c, 2.8); }
+  else FS(limb([[-22,-28],[-31,-31],[-38 + (hare ? 6 : 0),-34]], [5, kind === "wolf" ? 8 : 5, 3]), c, .4, "ink", 1.5);
+  lg([[-20,-24],[-24,-13],[-21 - hop*1.5,-1]], c); lg([[14,-22],[15 + hop,-12],[14 + hop*2,-1]], c);
+  if (big) FS(ell(-9,-15,6,5,12), "rose", 0, "ink", 1.3);
+  const b = limb(big ? [[-24,-31],[0,-30],[19,-33],[29,-38],[37,-39],[46,-32]] : [[-21,-28],[0,-27],[17,-32],[26,-43],[33,-48],[43,-43]], hare ? [17,13,13,9,10,5] : big ? [20,22,21,14,13,9] : [15,12,17,11,11,6]);
+  FS(b, c, .05, "ink", 2);
+  if (big) { clipTo(b, () => { F(ell(-12,-34,8,7), c2); F(ell(10,-25,7,6), c2); }); S_(b, "ink", 2, true); S_(sp([[34,-46],[33,-54],[39,-58]]), "ink", 2.4); S_(sp([[40,-45],[43,-53],[49,-54]]), "ink", 2.4); S_([[27,-30],[29,-24]], "red", 2); FS([[25,-24],[33,-24],[36,-14],[22,-14]], "gold", 1.5, "ink", 1.5); }
+  if (ibex) for (const o of [0, 5]) S_(sp([[32 + o*.6,-52],[28 + o,-66],[14 + o,-72],[4 + o,-62]]), o ? "brown" : "ink", 4);
+  if (ibex) S_([[39,-39],[37,-32]], "ink", 2.2);
+  if (kind === "lion") for (let i = 0; i < 5; i++) S_(sp([[29 - i*3,-54 + i*5],[22 - i*2,-53 + i*6],[21 - i*2,-46 + i*6]]), c2, 2.8);
+  if (kind === "wolf") FS([[29,-51],[28,-62],[36,-53]], c, 1.5, "ink", 1.5);
+  if (hare) for (const o of [0, 6]) FS(limb([[30 + o*.5,-51],[24 + o,-62],[20 + o,-73]], [4,7,3]), o ? c : c2, 1.2, "ink", 1.4);
+  if (!big) S_([[35,-48],[37,-47.5]], "ink", 2); else S_([[38,-40],[40,-39.5]], "ink", 2.2);
+}
+function bird(c, c2) {
+  for (const x of [-2, 7]) { S_([[x,-14],[x + 2,-1]], "red", 2.2); S_([[x - 3,0],[x + 8,0]], "red", 1.8); }
+  FS(sp([[-14,-24,1],[-40,-10,1],[-36,-18],[-44,-20,1],[-37,-25],[-42,-31,1],[-16,-32,1]], true, 4), c2, .2, "ink", 1.7);
+  FS(limb([[-17,-27],[0,-24],[13,-34],[15,-48],[22,-54]], [12,23,17,9,9]), c, .3, "ink", 2);
+  FS([[25,-57],[36,-52],[25,-50]], "gold", 0, "ink", 1.4); S_([[21,-55],[22.5,-55]], "ink", 2);
+  FS(sp([[8,-34],[0,-40],[-12,-52],[-28,-58,1],[-24,-44],[-12,-28],[2,-22]], true, 5), c2, .8, "ink", 1.8);
+  S_(sp([[2,-32],[-8,-38],[-19,-49]]), c, 1.8);
+}
+function snail(c, c2) {
+  FS(sp([[-34,0,1],[-14,-10],[14,-10],[24,-22],[33,-24],[36,-14],[28,0,1]], true, 5), c2, 0, "ink", 1.8);
+  S_([[30,-24],[34,-38]], "ink", 1.8); S_([[35,-22],[43,-34]], "ink", 1.8);
+  FS(ell(-4,-26,21,20), c, .5, "ink", 2.2);
+  const p = []; for (let i = 0; i < 34; i++) { const a = i*.42, r = 18 - i*.5; p.push([-4 + r*Math.cos(a), -26 + r*Math.sin(a)]); }
+  S_(p, "white", 2.8);
+}
+const BEASTS = { lion:1, ibex:1, wolf:1, hare:1, cow:1 };
+const creature = (k, c, c2) => k === "bird" ? bird(c, c2) : k === "snail" ? snail(c, c2) : beast(k, c, c2);
+function sprig(c, c2, s = 1) {
+  g.save(); g.scale(s, s);
+  S_(sp([[0,0],[2,-16],[-1,-34]]), c, 3);
+  for (const m of [-1, 1]) { S_(sp([[0,-10],[m*10,-16],[m*13,-28],[m*6,-30]]), c, 2.6); F(ell(m*6,-29,3.6), c2); }
+  FS(sp([[-1,-32,1],[-8,-41],[-1,-54,1],[6,-41]], true, 5), c2, 1.5, "ink", 1.5);
+  g.restore();
+}
+
+/** Marginalia: hybrids, duels and rude noises. All about 60 units tall. */
+const ODD = {
+  gryllus(r, h) { for (const x of [-6, 8]) { S_([[x,-20],[x - 2,-9],[x + 3,-1]], "red", 4); S_([[x,0],[x + 10,0]], "red", 3); } g.save(); g.translate(0,-30); g.scale(1.25,1.25); head({ helm: "gold", mail: true, hat: r.pick(["cone","mitre","crown","jester"]), beard: r.pick(["red","buff"]) }); g.restore(); },
+  snailman(r, h) { snail("teal","buff"); inT(34,-36, .1, .85, .85, () => head({ helm: "gold", hat: r.pick(["great","cone","mitre"]) })); },
+  birdman(r, h) { bird("olive","rose"); inT(22,-54, 0, .8, .8, () => head({ mail: false, hat: r.pick(["mitre","hood","crown"]), beard: "red" })); },
+  dragon(r, h) { for (const x of [4, 18]) S_([[x,-18],[x - 3,-8],[x + 4,-1],[x + 10,0]], "green", 4);
+    FS(limb([[-48,-12],[-36,-34],[-24,-14],[-6,-20],[14,-24],[26,-38],[24,-52],[36,-58],[50,-54]], [2,6,8,16,19,11,9,12,6]), "green", .3, "ink", 1.8);
+    FS(sp([[4,-28,1],[-4,-52],[-18,-64,1],[-18,-48],[-30,-44,1],[-18,-34]], true, 5), "red", .8, "ink", 1.6); S_(ell(36,-59,1.6,1.6,6), "ink", 1.4, true);
+    S_(sp([[50,-53],[58,-56],[62,-50],[70,-53]]), "red", 2.8); S_(sp([[50,-51],[58,-48],[66,-44]]), "gold", 2.6); },
+  trumpet(r, h) { g.save(); g.scale(.42,.42); g.save(); g.scale(-1, 1); horn(14,-58, .1, 1.5); g.restore(); foot({ h, beast: "donkey", fur: "buff", fur2: "brown", act: "up", tunic: "red", hose: "buff" }); g.restore();
+    for (const [x, y] of [[-46,-38],[-54,-48],[-58,-34]]) S_(sp([[x,y],[x - 5,y - 4],[x - 9,y + 1],[x - 14,y - 2]]), "olive", 2); },
+  hunt(r, h) { inT(-34,0, 0, .42,.42, () => foot({ h, beast: "hare", fur: "buff", fur2: "white", act: "bow", tunic: "green", hose: "buff" })); inT(38,0, 0, .72,.72, () => beast("wolf","brown","red")); },
+  joust(r, h) { for (const m of [-1, 1]) inT(m*36,0, 0, -m*.8,.8, () => { snail(m > 0 ? "red" : "blue","buff"); inT(-6,-42, 0, .34,.34, () => { foot({ h, beast: m > 0 ? "cat" : "hare", fur: m > 0 ? "gold" : "white", fur2: "brown", act: "spear", tunic: m > 0 ? "blue" : "red", hose: "buff" }); }); }); },
+  sermon(r, h) { inT(-40,0, 0, .42,.42, () => foot({ h, beast: "fox", fur: "red", fur2: "brown", act: "crosier", robe: "white", stole: "gold", hat: "mitre", tail: 1 })); for (const x of [6, 46]) inT(x,0, 0, -.5,.5, () => bird("white","buff")); },
+  pigpipe(r, h) { g.save(); g.scale(.42,.42); foot({ h, beast: "pig", fur: "rose", fur2: "red", act: "horn", tunic: "blue", hose: "rose" }); g.restore(); inT(44,0, 0, -.42,.42, () => foot({ h, beast: "cat", fur: "gold", fur2: "brown", act: "up", tunic: "green", hose: "gold", tail: 1 })); },
+  duel(r, h) { for (const m of [-1, 1]) inT(m*26,0, 0, -m*.42,.42, () => foot({ h, beast: m > 0 ? "dog" : "hare", fur: m > 0 ? "brown" : "white", fur2: "rose", act: "sword", armed: 1, tunic: m > 0 ? "gold" : "red", hose: "buff", tail: 1 })); },
+  fish(r, h) { for (const x of [-8, 8]) { S_([[x,-18],[x + 2,-1],[x + 11,0]], "red", 3.4); } FS(sp([[-44,-44,1],[-30,-30],[0,-46],[34,-28,1],[0,-14],[-30,-24],[-44,-10,1],[-38,-27]], true), "teal", 0, "ink", 2); for (let x = -18; x < 18; x += 9) S_(sp([[x,-38],[x + 5,-29],[x,-20]]), "white", 1.8); S_(ell(23,-31,2,2,8), "ink", 1.4, true); inT(6,-42, 0, .7,.7, () => headgear("crown")); }
+};
+const ODDW = { hunt: 1, joust: 1, sermon: 1, pigpipe: 1, duel: 1 };
+
+// ---------- monsters and machines ----------
+const along = (pts, ws, n = 6) => { const c = sp(pts, false, n); return c.map((p, i) => { const a = c[Math.max(0,i-1)], b = c[Math.min(c.length-1,i+1)], m = Math.hypot(b[0]-a[0],b[1]-a[1]) || 1, k = i/n, j = Math.min(ws.length-2, Math.floor(k)); return { p, n: [-(b[1]-a[1])/m, (b[0]-a[0])/m], w: (ws[j]+(ws[j+1]-ws[j])*(k-j))/2 }; }); };
+/** The great dragon, facing right, about 480 wide and 330 high. */
+function dragon(c, c2, cw) {
+  const P = [[-128,-96],[-166,-134],[-214,-112],[-196,-52],[-130,-38],[-64,-74],[4,-98],[66,-122],[98,-184],[82,-238],[122,-276],[166,-268]], Wd = [4,12,18,27,42,68,88,72,46,36,36,28];
+  const wing = (dx, col) => { const w = sp([[30,-126,1],[-14,-230],[-58,-326,1],[-92,-250],[-156,-284,1],[-148,-212],[-214,-196,1],[-146,-160],[-60,-118,1]], true, 8).map(p => [p[0] + dx, p[1]]); FS(w, col, 1.9, "ink", 2.8); for (const t of [[-58,-326],[-156,-284],[-214,-196]]) S_(sp([[20 + dx,-128],[(t[0]+20)/2 - 8 + dx,(t[1]-128)/2 - 14],[t[0] + dx,t[1]]]), "gold", 3); };
+  wing(56, c2);
+  const leg = (p, k) => { FS(limb(p, [46,28,16,13]), k, 1.3, "ink", 2.4); const [x, y] = p[3]; for (const d of [-4, 8, 19]) FS([[x + d - 5,y - 4],[x + d + 6,y - 3],[x + d + 12,y + 7]], "gold", 0, "ink", 1.5); };
+  leg([[10,-92],[36,-56],[10,-28],[34,-4]], c2); leg([[86,-122],[126,-86],[112,-44],[138,-8]], c2);
+  const A = along(P, Wd);
+  for (let i = 8; i < A.length - 5; i += 3) { const a = A[i], b = A[i+2], o = 15; FS([[a.p[0] + a.n[0]*-a.w, a.p[1] - a.n[1]*a.w],[(a.p[0]+b.p[0])/2 - a.n[0]*(a.w + o),(a.p[1]+b.p[1])/2 - a.n[1]*(a.w + o)],[b.p[0] - b.n[0]*b.w, b.p[1] - b.n[1]*b.w]], "gold", 1.2, "ink", 1.7); }
+  FS(limb(P, Wd), c, .15, "ink", 3);
+  for (let i = 10; i < A.length - 8; i += 1) { const a = A[i]; S_([[a.p[0] + a.n[0]*a.w*.95, a.p[1] + a.n[1]*a.w*.95],[a.p[0] + a.n[0]*a.w*.35, a.p[1] + a.n[1]*a.w*.35]], "buff", 3.4); }
+  for (let i = 14; i < A.length - 12; i += 2) { const a = A[i]; S_(sp([[a.p[0] - 7, a.p[1] - a.w*.35],[a.p[0], a.p[1] - a.w*.35 + 7],[a.p[0] + 7, a.p[1] - a.w*.35]]), c2, 2.4); }
+  leg([[-40,-84],[-14,-52],[-42,-24],[-16,-4]], c); leg([[56,-108],[92,-74],[74,-34],[102,-4]], c);
+  wing(0, cw);
+  FS(limb([[122,-262],[160,-252],[196,-226]], [26,17,6]), c, .5, "ink", 2.4);
+  FS(sp([[170,-262],[230,-250],[214,-242,1],[268,-226],[238,-224,1],[330,-176,1],[250,-204],[262,-190,1],[212,-224],[190,-240]], true, 5), "red", .5, "ink", 1.8); FS(sp([[186,-254],[222,-242],[260,-214,1],[214,-230],[190,-244]], true, 5), "gold", .5, "red", 1.6);
+  FS(limb([[108,-280],[152,-288],[208,-266]], [42,34,13]), c, .2, "ink", 2.6);
+  for (let i = 0; i < 5; i++) { const x = 148 + i*13, y = -270 + i*3.6; FS([[x,y],[x + 8,y + 2],[x + 5,y + 12]], "white", 1.5, "ink", 1.2); }
+  for (const o of [0, 13]) FS(limb([[112 + o,-294],[90 + o,-314],[92 + o,-338]], [13,9,3]), o ? "gold" : "buff", 1.2, "ink", 1.8);
+  FS(ell(148,-289,6,5,12), "gold", 0, "ink", 1.8); S_([[147,-289],[149,-289]], "ink", 2.6); S_([[199,-270],[201,-269]], "ink", 2.6);
+}
+function trebuchet(load = "brown") {
+  S_([[-62,-8],[66,-8]], "brown", 5); for (const x of [-46, 46]) { FS(ell(x,-8,11,11,16), "gold", 0, "ink", 2); S_([[x - 8,-8],[x + 8,-8]], "ink", 1.6); S_([[x,-16],[x,0]], "ink", 1.6); }
+  S_([[-40,-12],[2,-96]], "brown", 5); S_([[44,-12],[2,-96]], "brown", 5); S_([[-22,-48],[26,-48]], "brown", 4);
+  S_([[-34,-62],[84,-176]], "brown", 5.4); FS([[-54,-60],[-18,-60],[-22,-28],[-50,-28]], "red", 0, "ink", 2);
+  S_(sp([[84,-176],[104,-170],[112,-152]]), "ink", 1.6); FS(ell(112,-146,9), load, 0, "ink", 1.8);
+}
+function elephant(c, h) {
+  const L = (x, k) => FS(limb([[x,-50],[x + 1,-25],[x - 1,-3]], [25,19,20]), k, 1.5, "ink", 2);
+  L(-28, "teal"); L(34, "teal"); S_(sp([[-50,-72],[-62,-56],[-58,-36]]), c, 4);
+  FS(sp([[-50,-58],[-46,-88],[-10,-102],[34,-94],[58,-104],[82,-92],[84,-70],[66,-54],[40,-44],[0,-40],[-38,-42]], true), c, .1, "ink", 2.5);
+  FS(limb([[78,-82],[92,-58],[90,-28],[104,-14],[114,-24]], [24,17,12,9,6]), c, 1.3, "ink", 2.2); FS(limb([[80,-62],[98,-54],[110,-66]], [8,7,3]), "white", 0, "ink", 1.6);
+  L(-38, c); L(22, c); FS(sp([[54,-96],[38,-86],[40,-58],[56,-52],[64,-72]], true), "rose", 1.4, "ink", 2); S_(ell(74,-82,2,2,8), "ink", 1.6, true);
+  FS([[-34,-100],[22,-100],[26,-62],[-38,-62]], h.c1, 0, "ink", 2); S_([[-36,-70],[25,-70]], h.c2, 3.4);
+  tower(-6, 50, 44, "buff", "brown", null, -98);
+}
+function ship(h, r) {
+  S_([[6,-34],[6,-196]], "brown", 5);
+  const sail = sp([[6,-194,1],[-34,-180],[-74,-92,1],[-30,-80],[58,-76,1],[44,-130]], true); F(sail, "white", 1.5);
+  clipTo(sail, () => { for (let x = -70; x < 70; x += 34) F([[x,-200],[x + 17,-200],[x + 5,-60],[x - 14,-60]], h.c1, 1.57); }); S_(sail, "ink", 2.4, true);
+  for (let i = 0; i < 7; i++) inT(-66 + i*22,-28, 0, 1, 1, () => mini({ h, kind: "crew" }, r));
+  const hull = sp([[-128,-78,1],[-112,-40],[-84,-20],[0,-12],[84,-20],[112,-44],[126,-92,1],[104,-62],[86,-42],[0,-34],[-84,-40],[-106,-56]], true); F(hull, "gold", 0);
+  const low = sp([[-116,-50,1],[-84,-30],[0,-24],[84,-30],[114,-56,1],[92,-12],[0,8],[-90,-10]], true); FS(low, "red", 0, "ink", 2); S_(sp([[-104,-30],[-60,-12],[0,-8],[60,-12],[102,-32]]), "buff", 3);
+  S_(hull, "ink", 2.4, true);
+  for (let i = 0; i < 7; i++) { const x = -68 + i*22, p = ell(x,-31,9.5,9.5,16); FS(p, i % 2 ? h.c1 : h.c2, 0, "ink", 1.8); F(ell(x,-31,2.6), "ink"); }
+  FS(limb([[122,-82],[130,-106],[146,-112],[160,-104]], [12,13,13,6]), "green", .4, "ink", 1.9); S_([[144,-114],[146,-113]], "ink", 2.2); FS([[134,-116],[128,-130],[142,-119]], "red", 1.2, "ink", 1.4); S_(sp([[-126,-76],[-140,-92],[-130,-104],[-122,-94]]), "gold", 4);
+}
+
+// ---------- armies seen from afar: stitches, not portraits ----------
+function mini(k, r) {
+  const { h, kind = "spear" } = k, hose = r.pick(["red","gold","green","blue","brown"]), coat = k.coat || r.pick([h.c1, h.c1, "teal","buff","rose"]), ride = kind === "horse" || kind === "lance";
+  const ln = (a, b, c, w = 2) => S_([a, b], c, w);
+  if (kind === "dead") { g.save(); g.rotate(1.5); }
+  if (ride) { const c = r.pick(HORSE), s = r.r(-3, 3);
+    for (const [x, d] of [[-13,-7 - s],[-9,-2],[9,7 + s],[12,13]]) ln([x,-14],[x + d,0], c, 2.8);
+    S_(sp([[-17,-20],[-24,-18],[-26,-9]]), c, 2.6);
+    FS(limb([[-15,-18],[0,-17],[10,-20],[17,-30],[26,-27]], [11,11,11,8,4]), c, 0, "ink", 1.2); g.translate(-1,-13); ln([2,-10],[5,3], hose, 3.2);
+  } else if (kind !== "crew") { ln([-1,-13],[-5,0], hose, 3); ln([1,-13],[5,0], hose, 3); }
+  FS(limb([[0,-25],[0,-11]], [8,11]), coat, 1.5, "ink", 1.2);
+  const f = ell(1,-31,3.9,4.2,10); F(f, "linen"); S_(f, "ink", 1.1, true);
+  if (kind !== "peasant") FS([[-4,-32],[1.5,-41],[6.5,-32]], r.pick(["gold","gold","teal"]), 1.4, "ink", 1.2); else ln([-3,-34],[4,-34], "red", 2.4);
+  if (kind === "spear" || kind === "horse") ln([6,-4],[11,-58], "brown", 1.7);
+  if (kind === "lance") ln([-12,-19],[40,-25], "brown", 1.8);
+  if (kind === "charge") ln([-14,-18],[26,-24], "brown", 1.8);
+  if (kind === "sword") { ln([4,-22],[10,-30], coat, 2.6); ln([10,-30],[20,-43], "white", 2.2); }
+  if (kind === "bow") { S_(sp([[10,-33],[15,-22],[10,-11]]), "brown", 1.8); ln([2,-22],[17,-22], coat, 2.4); }
+  if (kind === "peasant") ln([6,-6],[13,-48], "brown", 1.8);
+  if (kind === "banner") { ln([7,-2],[7,-84], "brown", 2); FS([[7,-84],[40,-78],[30,-70],[40,-61],[7,-58]], h.c1, 0, "ink", 1.4); ln([18,-81],[18,-60], h.c2, 2.6); ln([9,-71],[30,-70], h.c2, 2.6); }
+  if (kind === "horn") S_(sp([[5,-28],[14,-30],[20,-38]]), "gold", 3.2);
+  if (["spear","charge","sword","horse","lance"].includes(kind)) { const s = sp([[9,-25],[13,-20],[8,-8,1],[3,-20]], true, 4); FS(s, h.c1, 1.5, "ink", 1.1); ln([8,-23],[8,-12], h.c2, 1.8); }
+  if (kind === "dead") g.restore();
+}
+
+// ---------- landscape ----------
+/* Mountains follow the construction of Lingdong Huang's shan-shui-inf: one ridge line,
+   repeated and shrunk towards the foot, then planted with very small trees. */
+function field(seed) {
+  const v = (i, j) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263) + seed | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0)/4294967296; };
+  return (x, y) => { const i = Math.floor(x), j = Math.floor(y), a = x - i, b = y - j, u = a*a*(3-2*a), w = b*b*(3-2*b); return (v(i,j)*(1-u) + v(i+1,j)*u)*(1-w) + (v(i,j+1)*(1-u) + v(i+1,j+1)*u)*w; };
+}
+function tinyFir(x, y, h, c, line) {
+  const w = h*.3; S_([[x, y + 1],[x, y - h*.3]], "brown", 1.6);
+  const p = [[x - w, y - h*.2],[x - w*.4, y - h*.5],[x - w*.7, y - h*.48],[x, y - h],[x + w*.7, y - h*.48],[x + w*.4, y - h*.5],[x + w, y - h*.2]];
+  F(p, c, 1.57); if (line) S_(p, line, 1.1, true);
+}
+function tinyHut(r, x, y, s = 1, church) {
+  const c = r.pick(["buff","rose","white"]), w = 17*s, h = 11*s;
+  if (church) { FS([[x - 5*s,y],[x - 5*s,y - 30*s],[x + 4*s,y - 30*s],[x + 4*s,y]], "white", 0, "ink", 1.2); FS([[x - 7*s,y - 29*s],[x - .5*s,y - 48*s],[x + 6*s,y - 29*s]], "red", 1.4, "ink", 1.2); x += 13*s; }
+  FS([[x - w/2,y + 2],[x - w/2,y - h],[x + w/2,y - h],[x + w/2,y + 2]], c, 0, "ink", 1.2); FS([[x - w*.68,y - h],[x - w*.3,y - h - 9*s],[x + w*.3,y - h - 9*s],[x + w*.68,y - h]], r.pick(["red","brown"]), 1.2, "ink", 1.2);
+  S_([[x,y - 1],[x,y - 6*s]], "ink", 2.4);
+}
+function massif(r, w, h, o = {}) {
+  const n = o.n || 8, N = Math.round(w/11), f = field(r()*1e9 | 0), soft = o.soft, pal = o.pal || r.pick([["teal","olive","buff"],["blue","teal","rose"],["green","buff","teal"],["olive","gold","blue"],["rose","buff","green"]]);
+  const rows = [];
+  for (let j = 0; j < n; j++) { const a = []; for (let i = 0; i <= N; i++) { const u = i/N - .5, b = Math.pow(Math.max(0, Math.cos(u*Math.PI)), .85), q = f(u*15 + 70, j*.8 + 3); const v = b*(.18 + .72*f(u*5.2 + 9, j*.45) + .42*(1 - Math.abs(2*q - 1))); a.push([u, v]); } const m = Math.max(...a.map(q => q[1])); rows.push(a.map(([u, v]) => [u, v/m])); }
+  if (SKETCH) { for (const j of [0, 2, 4]) S_(rows[j].map(([u, v]) => [u*w*(1 - j/n), -v*h*(1 - j/n)])); return; }
+  const ink = soft ? pal[0] : "ink", tree = soft ? "buff" : null, waterAt = !soft && r.ok(.4) ? r.i(1, 2) : -1;
+  rows.forEach((a, j) => {
+    const p = 1 - j/n, line = a.map(([u, v]) => [u*w*p + r.r(-1.5, 1.5), -v*h*p + j*1.6]), out = [...line, [w*p/2, 26], [-w*p/2, 26]];
+    const c = soft ? (j === 0 ? "buff" : "linen") : j % 2 ? "linen" : pal[(j/2) % 3 | 0];
+    F(out, c, j % 4 ? -1 : 1);
+    if (j < 3 && h > 150) clipTo(out, () => { const z = []; for (let x = -w/2 - 10, i = 0; x <= w/2 + 12; x += 13, i++) z.push([x, -h*(soft ? .78 : .7) + (i % 2 ? 11 : -9) + r.r(-5, 5)]); F([...z, [w/2 + 12,-h - 40],[-w/2 - 10,-h - 40]], "white", 1.2); if (!soft) S_(z, "blue", 1.5); });
+    for (let i = 1; i < N; i++) if (r.ok(soft ? .25 : .5)) {        // the strokes that give the rock its grain
+      const q = line[i], d = q[0] > 0 ? 1 : -1, l = r.r(8, 26)*(soft ? .8 : 1), s = r.r(.15, .7)*d;
+      if (q[1] < -14) S_([[q[0], q[1] + 4],[q[0] + l*s*.5, q[1] + 4 + l*.55],[q[0] + l*s, q[1] + 4 + l]], soft ? "buff" : c === "linen" ? pal[(j + 1) % 3] : "ink", 1.3);
+    }
+    S_(line, ink, soft ? 1.7 : j ? 1.8 : 2.4);
+    if (j === waterAt) { const q = line[Math.round(N*r.r(.38, .62))], l = h*.3; for (const d of [-4, 0, 4]) S_(sp([[q[0] + d,q[1] + 2],[q[0] + d + 2,q[1] + l*.5],[q[0] + d*1.6 - 1,q[1] + l]]), d ? "white" : "blue", 2.6); }
+    for (let i = 1; i < N; i++) { const q = line[i], up = -q[1]/h;
+      if (up > .03 && up < .62 && f(i*.33 + 200, j*.7) < (soft ? .42 : .5) && r.ok(.75)) tinyFir(q[0] + r.r(-4, 4), q[1] + 3, r.r(13, 27)*(1 - up*.4), tree || r.pick(["green","green","olive","teal"]), soft ? null : "ink"); }
+    if (!soft && j > 1 && j < n - 1 && r.ok(.36)) { const i = r.i(Math.round(N*.22), Math.round(N*.78)); for (let k = 0, c = r.i(1, 4); k < c; k++) { const q = line[Math.min(N, i + k*2)]; tinyHut(r, q[0], q[1] + 5, 1, k === 0 && r.ok(.5)); } }
+  });
+}
+const ridge = (r, w, h, c) => { const f = field(r()*1e9 | 0), p = []; for (let x = 0; x <= w; x += 16) p.push([x, -h*(.35 + .65*f(x*.011, 1))*Math.min(1, x/90, (w - x)/90)]); S_(p, c, 1.6); S_(p.map(q => [q[0] + 10, q[1]*.72]), c, 1.3); };
+function fir(r, h, c, c2) {
+  FS([[-4,2],[-3,-h*.25],[3,-h*.25],[4,2]], "brown", 1.5, "ink", 1.7);
+  for (let i = 0; i < 4; i++) { const y = -h*.14 - i*h*.19, w = h*(.27 - i*.052), hh = h*.31;
+    FS(sp([[-w,y,1],[-w*.5,y + 5],[-w*.35,y - 2,1],[0,y + 7],[w*.35,y - 2,1],[w*.5,y + 5],[w,y,1],[w*.3,y - hh*.5],[0,y - hh,1],[-w*.3,y - hh*.5]], true, 4), i % 2 ? c2 : c, 1.57, "ink", 1.9); }
+}
+/** Interlaced tree, the Bayeux kind. */
+function knot(r, h, c, c2) {
+  const strand = (ph, col) => { const p = []; for (let i = 0; i <= 5; i++) { const t = i/5; p.push([Math.sin(ph + t*7.5)*(6 + t*20), -t*h*.72]); } FS(limb(p, [15,13,11,9,8,6]), col, 1.5, "ink", 1.9); return p[5]; };
+  const ends = [strand(0, c), strand(2.1, c2), strand(4.2, c)];
+  ends.push([-h*.2,-h*.62],[h*.2,-h*.6]);
+  S_(sp([[0,-h*.42],[-h*.12,-h*.45],[-h*.2,-h*.62]]), "ink", 4); S_(sp([[0,-h*.4],[h*.13,-h*.43],[h*.2,-h*.6]]), "ink", 4);
+  ends.forEach((e, i) => { for (const a of [-.9, 0, .9]) inT(e[0], e[1], a + e[0]*.012, 1, 1, () => FS(sp([[0,2,1],[-7,-12],[0,-27,1],[7,-12]], true, 5), [ "green","olive","teal"][(i + (a ? 1 : 0)) % 3], 1.57, "ink", 1.6)); });
+}
+function groundStrip(x0, x1, seed) {
+  const y = x => GROUND + 5*Math.sin(x*.021 + seed) + 4*Math.sin(x*.047 + seed*2);
+  const a = [], b = [], c = [];
+  for (let x = x0; x <= x1; x += 10) { a.push([x, y(x)]); b.push([x, y(x) + 10 + 3*Math.sin(x*.06)]); c.push([x, y(x + 30) + 20]); }
+  F([...a, [x1, BOT], [x0, BOT]], "linen");
+  F([...a, ...b.slice().reverse()], "olive", 0); F([...b, ...c.slice().reverse()], "buff", 0);
+  S_(a, "ink", 2.4); S_(b, "green", 2.2); S_(c, "red", 2.2);
+}
+/** A rolling hillside that armies can stand on; yf gives its height. */
+function hillside(x0, x1, yf, c, c2) {
+  const a = [], b = [], d = []; for (let x = x0; x <= x1; x += 12) { a.push([x, yf(x)]); b.push([x, yf(x) + 9 + 3*Math.sin(x*.05)]); d.push([x, yf(x) + 18 + 3*Math.sin(x*.04 + 2)]); }
+  F([...a, [x1, GROUND + 10], [x0, GROUND + 10]], "linen"); F([...a, ...b.slice().reverse()], c); F([...b, ...d.slice().reverse()], c2); S_(a, "ink", 2); S_(b, c, 1.6); S_(d, c2 === "buff" ? "gold" : c2, 1.7);
+}
+function tower(x, w, h, c, c2, roof, y0 = 0) {
+  const y = y0 - h, n = Math.max(3, Math.round(w/16) | 1), s = w/n, top = [];
+  for (let i = 0; i < n; i++) { const u = x - w/2 + i*s, v = i % 2 ? y : y - 13; top.push([u, v], [u + s, v]); }
+  const p = [[x - w/2, y0], ...top, [x + w/2, y0]];
+  if (roof) FS([[x - w*.46, y - 4],[x, y - w*1.15],[x + w*.46, y - 4]], roof, 1.2);
+  F(p, c, 0);
+  clipTo(p, () => { for (let k = 0, v = y + 14; v < y0; v += 16, k++) { S_([[x - w/2, v],[x + w/2, v]], c2, 1.6); for (let u = x - w/2 + (k % 2 ? 9 : 18); u < x + w/2; u += 19) S_([[u, v],[u, v + 16]], c2, 1.3); } });
+  S_(p, "ink", 2.5);
+  if (h > 70) { const q = sp([[x - 6, y + 46, 1],[x - 6, y + 30],[x, y + 22],[x + 6, y + 30],[x + 6, y + 46, 1]], true, 5); FS(q, "navy", 0, "ink", 1.8); }
+}
+const flagAt = (x, y, h) => { S_([[x, y],[x, y - 52]], "brown", 2.8); const p = sp([[x, y - 52, 1],[x + 18, y - 57],[x + 42, y - 49, 1],[x + 30, y - 41],[x + 42, y - 31, 1],[x + 18, y - 33],[x, y - 28, 1]], true, 5); FS(p, h.c1, 0, "ink", 1.8); S_([[x + 12, y - 52],[x + 12, y - 33]], h.c2, 3); S_([[x + 4, y - 42],[x + 26, y - 42]], h.c2, 3); };
+/** Every house builds its own: the plan of the castle belongs to its lord. */
+function castle(r, B, prize, crew = true) {
+  const k = B.keep, m = k.rock ? sp([[-256,6,1],[-232,-40],[-196,-52],[-186,-88],[-150,-92],[-138,-110,1],[140,-110,1],[160,-84],[196,-80],[208,-44],[240,-30],[256,6,1]], true, 4) : sp([[-250,6,1],[-205,-34],[-170,-84],[-120,-104],[0,-112],[125,-104],[176,-80],[206,-32],[252,6,1]], true);
+  F(m, k.rock ? "linen" : "buff", 0);
+  clipTo(m, () => { if (k.rock) { for (let i = 0; i < 46; i++) { const x = r.r(-230, 230), y = r.r(-104, -6), l = r.r(9, 24); S_([[x,y],[x + (x > 0 ? 5 : -5),y + l]], r.pick([k.m[0], k.m[1], "ink"]), 1.7); } for (let i = 0; i < 9; i++) tinyFir(r.r(-215, 215), r.r(-50, 0), r.r(18, 30), r.pick(["green","olive"]), "ink"); }
+    else k.m.forEach((c, i) => { const q = .84 - i*.25; FS(m.map(p => [p[0]*q, p[1]*q + 4]), c, i*.5); }); });
+  S_(m, "ink", 2.8);
+  if (crew) for (const x of [-78, 82]) inT(x,-146, 0, x < 0 ? -.8 : .8, .8, () => foot({ h: B, act: x < 0 ? "spear" : "horn", helm: "gold", hat: x < 0 ? "cone" : "kettle", hose: "red" }));
+  inT(0,-104, 0, 1, 1, () => {
+    flagAt(-128,-k.h0 - 6, B); flagAt(128,-k.h1 - 6, B);
+    tower(-64, 104, 62, "linen2", k.c2); tower(64, 104, 62, "linen2", k.c2);
+    if (k.mid) { tower(-70, 34, 92, k.c1, k.c2, k.roof2); tower(70, 34, 92, k.c1, k.c2, k.roof2); }
+    tower(-130, k.w0, k.h0, k.c1, k.c2, k.roof); tower(130, k.w1, k.h1, k.c1, k.c2, k.roof);
+    tower(0, k.kw, k.kh, k.c3, "brown");
+    FS(sp([[-15,0,1],[-15,-30],[0,-46],[15,-30],[15,0,1]], true), "brown", 1.57);
+    for (const v of [-10,-24]) S_([[-14,v],[14,v]], "ink", 2.4);
+    inT(-3,-k.kh - 12, 0, .86, .86, prize);
+  });
+  S_([[-252,2],[-140,-102]], "brown", 4); S_([[-238,6],[-126,-98]], "brown", 4);
+  for (let i = 0; i < 10; i++) { const t = (i + .5)/10; S_([[-252 + 112*t, 2 - 104*t],[-238 + 112*t, 6 - 104*t]], "ink", 2.4); }
+}
+function tent(h) { FS([[-62,0],[-46,-62],[0,-104],[46,-62],[62,0]], "white", 1.5, "ink", 2.4); for (const x of [-34, 20]) FS([[x,0],[x*.72,-62],[x*.1,-100],[x*.72 + 12,-62],[x + 17,0]], h.c1, 1.5, "ink", 1.7); FS([[-12,0],[0,-58],[12,0]], "navy", 1.5, "ink", 1.8); FS(sp([[-50,-60],[-36,-50],[-24,-60],[-12,-50],[0,-60],[12,-50],[24,-60],[36,-50],[50,-60],[0,-104,1]], true, 4), h.c2, 0, "ink", 1.7); flagAt(0,-102, h); }
+W.linen2 = "#dccb9f"; W.mail = W.linen; W.scaleR = W.rose; W.scaleT = W.teal; W.quilt = W.buff;
+function comet() {
+  for (let i = -3; i <= 3; i++) S_(sp([[-20,i*3],[-60,i*6],[-104 + Math.abs(i)*9,i*11]]), i % 2 ? "red" : "gold", 3.4);
+  const p = []; for (let i = 0; i < 16; i++) { const a = i*Math.PI/8, q = i % 2 ? 12 : 25; p.push([q*Math.cos(a), q*Math.sin(a)]); }
+  FS(p, "gold", .4, "red", 2.3); FS(ell(0, 0, 8), "red", 0, "ink", 1.6);
+}
+/** The hand of the machine, at work. It has, naturally, six fingers. */
+function machineHand() {
+  const fin = (p, w) => FS(limb(p, w), "linen", 0, "ink", 2);
+  S_(sp([[166,30],[190,10],[226,24],[262,2],[300,22],[340,8]]), "red", 2.6);
+  for (let i = 3; i >= 0; i--) fin([[52,-22 + i],[96 + i*10,-44 - i*9],[132 + i*15,-26 - i*9],[140 + i*17,4 - i*7]], [20,17,14,9]);
+  S_([[104,74],[168,28]], "teal", 4.4);
+  fin([[26,18],[66,42],[104,44],[128,46]], [26,20,15,11]);
+  const palm = sp([[0,-24,1],[30,-34],[62,-32],[80,-8],[72,22],[46,36],[0,26,1]], true); F(palm, "linen"); S_(palm, "ink", 2.2, true);
+  fin([[56,-14],[96,-16],[126,10],[136,40]], [20,18,14,10]); S_([[129,31],[137,28]], "ink", 1.2);
+  S_(sp([[24,4],[40,8],[50,20]]), "rose", 1.7);
+  FS([[-150,-38],[-6,-31],[6,-34],[6,34],[-6,31],[-150,48]], "blue", .05); for (const x of [0,-12]) S_([[x,-31],[x,31]], "gold", 4);
+  for (let x = -135; x < -24; x += 22) { S_([[x,-18],[x + 8,-6],[x + 8,14]], "gold", 2.2); F(ell(x,-20,3), "gold"); F(ell(x + 8,16,3), "gold"); }
+}
+
+// ---------- lettering: a stroke alphabet, so that the needle can write ----------
+const c_ = p => sp(p, false, 6);
+const GL = {
+  A:[.66,[[0,1],[.33,0],[.66,1]],[[.12,.66],[.54,.66]],[[.18,0],[.48,0]]], B:[.5,[[0,0],[0,1]],c_([[0,0],[.34,.04],[.42,.24],[.3,.45],[0,.48]]),c_([[0,.48],[.4,.54],[.5,.76],[.36,.97],[0,1]])],
+  C:[.56,c_([[.56,.14],[.32,0],[.06,.22],[0,.5],[.06,.78],[.32,1],[.56,.86]])], D:[.6,[[0,0],[0,1]],c_([[0,0],[.38,.06],[.6,.5],[.38,.94],[0,1]])],
+  E:[.46,[[.46,0],[0,0],[0,1],[.46,1]],[[0,.48],[.36,.48]]], F:[.46,[[.46,0],[0,0],[0,1]],[[0,.48],[.36,.48]]],
+  G:[.6,c_([[.56,.14],[.32,0],[.06,.22],[0,.5],[.06,.78],[.32,1],[.58,.88]]),[[.34,.58],[.58,.58],[.58,.9]]], H:[.56,[[0,0],[0,1]],[[.56,0],[.56,1]],[[0,.5],[.56,.5]]],
+  I:[.02,[[.01,0],[.01,1]]], K:[.54,[[0,0],[0,1]],[[.5,0],[0,.55],[.54,1]]], L:[.44,[[0,0],[0,1],[.44,1]]], M:[.74,[[0,1],[.1,0],[.37,.72],[.64,0],[.74,1]]],
+  N:[.58,[[0,1],[0,0],[.58,1],[.58,0]]], O:[.64,c_([[.32,0],[.06,.2],[0,.5],[.06,.8],[.32,1],[.58,.8],[.64,.5],[.58,.2],[.32,0]])],
+  P:[.46,[[0,0],[0,1]],c_([[0,0],[.36,.04],[.46,.27],[.34,.5],[0,.55]])], Q:[.68,c_([[.32,0],[.06,.2],[0,.5],[.06,.8],[.32,1],[.58,.8],[.64,.5],[.58,.2],[.32,0]]),[[.38,.74],[.68,1.1]]],
+  R:[.52,[[0,0],[0,1]],c_([[0,0],[.36,.04],[.44,.25],[.32,.46],[0,.5]]),[[.2,.5],[.52,1]]], S:[.46,c_([[.44,.12],[.22,0],[.02,.18],[.1,.42],[.38,.58],[.46,.82],[.24,1],[0,.88]])],
+  T:[.56,[[0,0],[.56,0]],[[.28,0],[.28,1]]], V:[.62,[[0,0],[.31,1],[.62,0]]], X:[.56,[[0,0],[.56,1]],[[.56,0],[0,1]]], Y:[.56,[[0,0],[.28,.5],[.56,0]],[[.28,.5],[.28,1]]], Z:[.52,[[0,0],[.52,0],[0,1],[.52,1]]],
+  ":":[.04,[[.02,.28],[.03,.31]],[[.02,.72],[.03,.75]]], "+":[.5,[[.25,.2],[.25,.8]],[[0,.5],[.5,.5]]]
+};
+/** Large capitals: laid work inside an outline instead of a single line of stitches. */
+function capitals(t, x, y, s, col) {
+  [...t].forEach((c, i) => { const [gw, ...raw] = GL[c], k = col(i), w = s*.12;
+    const st = raw.flatMap(p => p.length > 5 ? [p] : p.slice(1).map((q, j) => [p[j], q]));   // straight letters, stroke by stroke
+    const ps = st.map(p => limb(p.length > 3 ? p.filter((_, j) => j % 2 === 0 || j === p.length - 1).map(q => [x + q[0]*s, y + q[1]*s]) : p.map(q => [x + q[0]*s, y + q[1]*s]), p.map(() => w)));
+    ps.forEach(p => S_(p, "ink", 3.4, true));
+    ps.forEach((p, j) => { const a = st[j][0], b = st[j][1]; F(p, k, Math.atan2(b[1]-a[1], b[0]-a[0])); });
+    x += (gw + .24)*s; });
+}
+const textW = (t, s) => { let w = 0; for (const c of t) w += c === " " ? s*.36 : (GL[c][0] + .24)*s; return w; };
+function text(t, x, y, s, cols, w = s*.115) {
+  let i = 0;
+  for (const c of t) { if (c === " ") { x += s*.36; i++; continue; }
+    const [gw, ...st] = GL[c], col = typeof cols === "function" ? cols(i) : cols[Math.floor(i/2) % cols.length];
+    for (const p of st) S_(p.map(q => [x + q[0]*s, y + q[1]*s]), col, w);
+    x += (gw + .24)*s; i++; }
+}
+
+// ---------- the war ----------
+let items, LEN, war;
+function plan(seed) {
+  const r = RNG(hash(seed)); items = []; let id = 0;
+  const add = (x0, x1, fn, z = 0) => { const k = hash(seed + "/" + id++); items.push({ x0, x1, fn, k, z, n: id }); };
+  const at = (x, y, s, dir, w, fn, z = 0) => add(x - w*s, x + w*s, r => inT(x, y, 0, dir*s, s, () => fn(r)), z);
+  const scaled = (s, fn) => q => { const t = TH; TH = t*s; try { fn(q); } finally { TH = t; } };   // resize the drawing, not the thread
+  const shuffle = l => { for (let i = l.length - 1; i > 0; i--) { const j = r.i(0, i); [l[i], l[j]] = [l[j], l[i]]; } return l; };
+
+  // two houses, one futile reason
+  const names = [["HVGO","Hugo"],["ODO","Odo"],["VLRICVS","Ulric"],["AMEDEVS","Amadeus"],["GVIDO","Guido"],["BERTOLDVS","Berthold"],["AIMO","Aymon"],["RODVLFVS","Rudolf"],["OTTO","Otto"],["ARDVINVS","Arduin"]];
+  const lands = [["MONTE ALBO","Monte Albo"],["VALLE FRIGIDA","Valle Frigida"],["PETRA ACVTA","Petra Acuta"],["LACV NIGRO","Lacu Nigro"],["SILVA OBSCVRA","Silva Obscura"],["GLACIE AETERNA","Glacie Aeterna"],["PONTE FRACTO","Ponte Fracto"]];
+  const take = l => l.splice(r.i(0, l.length - 1), 1)[0];
+  const fields = ["red","blue","green","gold","navy","teal"], marks = [0,1,2,3,4,5], beards = ["red","gold","brown","white"], capes = ["red","green","blue","rose"];
+  const house = () => { const c1 = take(fields), stone = r.pick([["rose","red"],["buff","brown"],["linen2","teal"],["gold","brown"]]);
+    return { n: take(names), l: take(lands), c1, c2: c1 === "gold" ? "red" : r.pick(["gold","white","buff"]), ch: take(marks), beard: take(beards), cape: take(capes),
+      keep: { rock: r.ok(.5), m: shuffle(["teal","red","gold","olive","blue"]).slice(0, 3), c1: stone[0], c2: stone[1], c3: r.pick(["buff","rose","linen2"]), w0: r.r(38, 58), w1: r.r(38, 58), h0: r.r(84, 140), h1: r.r(84, 140), kw: r.r(62, 92), kh: r.r(112, 150), roof: r.pick(["blue","red","green",null]), roof2: r.pick(["teal","red",null]), mid: r.ok(.5) } }; };
+  const A = house(), B = house();
+  const cause = r.pick([["VNVM CASEVM","a cheese",() => { FS(sp([[-30,-2],[-30,-22],[0,-30],[30,-22],[30,-2],[0,6]], true), "gold", 0); S_(sp([[-30,-20],[0,-12],[30,-20]]), "ink", 2); FS([[0,-12],[26,-19],[26,0],[0,5]], "buff", .2); for (const [x, y] of [[8,-6],[18,-9],[16,-1]]) F(ell(x, y, 2.6), "brown"); }],
+    ["VNAM VACCAM","a cow",() => beast("cow","white","red")], ["VNAM CAPRAM","a goat",() => beast("ibex","white","buff")],
+    ["VNAM CAMPANAM","a bell",() => { FS(sp([[-28,0,1],[-18,-14],[-15,-38],[0,-50],[15,-38],[18,-14],[28,0,1]], true), "gold", 1.57); S_([[-21,-10],[21,-10]], "red", 3); FS(ell(0, 4, 6), "brown"); }]]);
+  const win = r.ok(.6) ? A : B, lose = win === A ? B : A;
+  war = { A, B, cause: cause[1], win, at: [] };
+
+  // ----- casting -----
+  const other = (l, c) => r.pick(l.filter(q => q !== c));
+  const mount = h => { const c = r.pick(HORSE); return { h, c, c2: other(HORSE, c), hose: r.pick(["red","gold","green","blue","rose"]), helm: r.pick(["gold","teal","buff","rose"]), hat: r.pick(["cone","cone","cone","kettle","great"]), coat: r.pick(["mail","mail","mail","scaleR","scaleT","quilt"]), cape: r.ok(.3) ? r.pick(["red","green","blue","gold","rose"]) : null, surcoat: r.ok(.28), beard: r.ok(.3) ? r.pick(["red","gold","brown"]) : null, saddle: r.pick(["red","navy","green"]), neck: r.r(-.1, .16) }; };
+  const lord = h => ({ ...mount(h), c: "white", c2: h.c1, hat: "crown", coat: "mail", cape: h.cape, beard: h.beard, surcoat: true, cloth: true });
+  const bishop = h => ({ ...mount(h), c: "buff", c2: "brown", hat: "mitre", coat: "mail", cape: "white", beard: "white", surcoat: false });
+  const ride = (x, h, dir, o, y = 0, s = 1.06) => { const k = { ...mount(h), near: dir < 0, ...o }; at(x, GROUND + 2 + y, s, dir, 200, () => knight(k), 5 + y*.01); };
+  const man = (x, h, dir, o, y = 0, s = 1.08) => { const k = { h, near: dir < 0, hose: r.pick(["red","gold","green","blue"]), helm: r.pick(["gold","teal","buff"]), hat: undefined, hair: r.pick(["red","gold","brown"]), beard: r.ok(.3) ? r.pick(["red","brown","gold"]) : null, step: r.r(9, 18), ...o }; if (!k.tunic && !k.robe && !k.beast && !k.hat) { k.hat = r.pick(["cone","cone","kettle"]); k.coat = r.pick(["mail","mail","quilt","scaleR","scaleT"]); } at(x, GROUND + 4 + y, s, dir, 115, () => foot(k), 5 + y*.01); };
+  const imp = (x, kind, dir, o, y = 0, s = 1) => { const f = { hare:["white","rose"], fox:["red","brown"], cat:["gold","brown"], dog:["brown","buff"], donkey:["buff","brown"], pig:["rose","red"], goat:["white","buff"] }[kind]; man(x, o.h || A, dir, { beast: kind, fur: f[0], fur2: f[1], tail: kind !== "hare", tunic: r.pick(["red","blue","green","gold","teal"]), hose: f[0], ...o }, y, s); };
+  const title = (t, x, y = 102, s = 25) => { const w = textW(t, s); add(x - w/2 - 5, x + w/2 + 5, () => text(t, x - w/2, y, s, ["ink","ink","red","navy","navy","green"]), 9); };
+  const tree = (x, kind, y = 0) => { const h = r.r(120, 180); at(x, GROUND + 4 + y, 1, 1, 100, q => kind ? knot(q, h + 40, r.pick(["red","gold"]), "teal") : fir(q, h, "green", "olive"), 3); };
+  const sky = (x0, x1, y0, y1, n, dir) => { for (let i = 0; i < n; i++) { const x = r.r(x0, x1), y = r.r(y0, y1), a = r.r(-.3, .5); add(x - 40, x + 40, () => inT(x, y, a, dir, 1, () => { S_([[-22,0],[18,0]], "brown", 2); FS([[16,-3],[26,0],[16,3]], "teal", 0, "ink", 1.2); S_([[-24,-4],[-17,0],[-24,4]], "red", 1.8); }), 4); } };
+
+  // ----- landscape at the scale of shan-shui-inf: vast mountains, tiny everything else -----
+  const range = (x0, x1, hmin, hmax, o = {}) => {
+    if (!o.soft) add(x0, x1, q => inT(x0, 300, 0, 1, 1, () => ridge(q, x1 - x0, 110, "teal")), .5);
+    const l = []; for (let x = x0 + (o.pad ?? (o.soft ? 150 : 250)); x < x1 - (o.pad ?? (o.soft ? 100 : 230)); x += r.r(150, 290)) l.push(x);
+    for (const x of l) { const h = r.r(hmin, hmax), w = h*r.r(1.5, 2.3), y = o.y || 0; add(x - w/2 - 20, x + w/2 + 20, q => inT(x, GROUND - 4 + y, 0, 1, 1, () => massif(q, w, h, { soft: o.soft })), (o.z ?? 1) + (1 - h/400)*.9); } };
+  const ms = (x, y, h, dir, kind, o) => { const k = { h, kind, ...o }; add(x - 70, x + 70, q => inT(x, y, 0, dir, 1, () => mini(k, q)), 4 + y/1000); };
+  const host = (x0, x1, yf, h, dir, o = {}) => {
+    const rows = o.rows || 4, dy = o.dy || 17, dx = o.dx || 25;
+    for (let k = 0; k < rows; k++) for (let x = x0 + (k % 2)*dx/2, i = 0, gap = r.i(9, 14); x < x1; x += dx*r.r(.8, 1.2)*(k === rows - 1 && o.horse ? 2 : 1), i++) {
+      if (yf(x) + k*dy > GROUND + 5 || (o.gaps && k > 1 && o.gaps.some(q => Math.abs(q - x) < 72))) continue;
+      if (i % gap === gap - 1) { ms(x, yf(x) + k*dy, h, dir, "banner"); continue; }
+      const front = k === rows - 1 && o.horse; ms(x, yf(x) + k*dy + r.r(-2, 2), h, dir, front ? (o.charge ? "lance" : "horse") : r.pick(o.kinds || ["spear","spear","spear","sword","charge"])); } };
+  const column = (x0, x1, yf, h, dir, dens = 1) => { let x = x0; while (x < x1) { const u = r(), kind = u < .34 ? "horse" : u < .8 ? "spear" : u < .86 ? "banner" : u < .9 ? "horn" : "peasant"; const step = kind === "horse" ? 46 : 21; ms(x + step/2, yf(x + step/2) + 3, h, dir, kind, kind === "peasant" ? { coat: "buff" } : {}); x += step*r.r(.9, 1.25)/dens; } };
+  const engine = (x, y, s, dir, fn, z, w = 140) => add(x - w*s, x + w*s, scaled(s, q => inT(x, y, 0, dir*s, s, () => fn(q))), z ?? 4 + y/1000);
+
+  const slope = (X, w, f) => x => { const t = Math.max(0, Math.min(1, (Math.min(x - X, X + w - x) + 10)/130)); return GROUND + 8 + (f(x) - GROUND - 8)*t*t*(3 - 2*t); };   // hills die away at both ends
+  const zones = [], S1 = {};
+  // ----- scenes: each is given its starting x and returns its width -----
+  S1.title = X => {
+    const big = "BAIEAVX", bw = textW(big, 128);
+    add(X + 60, X + 80 + bw, () => capitals(big, X + 70, 122, 128, i => i === 1 || i === 2 ? "red" : "blue"));
+    title("HIC MACHINA ACV PINGIT", X + 70 + bw/2, 276, 27); title("BELLVM QVOD NON FVIT", X + 70 + bw/2, 312, 27);
+    add(X + 90, X + 640, () => inT(X + 220, 412, -.02, .74, .74, machineHand)); tree(X + 715, 1); return 790; };
+
+  S1.marchFar = X => { const w = 1650;
+    title("HIC " + A.n[0] + " DE " + A.l[0] + " TRANSIT ALPES", X + w/2, 98);
+    range(X - 10, X + w + 40, 240, 335);
+    add(X + w - 260, X + w - 90, () => inT(X + w - 130, 176, -.1, .85, .85, comet), .6);
+    const p = r.r(0, 6), y1 = slope(X, w, x => GROUND - 62 - 26*Math.sin((x - X)*.0075 + p) - 9*Math.sin((x - X)*.021));
+    add(X - 20, X + w + 20, () => hillside(X - 20, X + w + 20, y1, "olive", "buff"), 4.2);
+    const y0 = x => GROUND + 1;
+    column(X + 20, X + w - 20, y1, A, 1); column(X + 60, X + w*.54, y0, A, 1); column(X + w*.54 + 250, X + w - 40, y0, A, 1);
+    engine(X + w*.54 + 70, GROUND + 4, .74, 1, () => elephant("blue", A), 4.5); engine(X + w*.54 + 190, GROUND + 4, .66, 1, () => elephant("olive", A), 4.49);
+    return w; };
+
+  S1.marchClose = X => { const w = 1130; range(X - 60, X + w + 30, 200, 320, { soft: 1 });
+    title(A.n[0] + " DVX ET EPISCOPVS ET MILITES", X + w/2);
+    man(X + 70, A, 1, { act: "horn", tunic: "gold", hat: "jester" }); ride(X + 235, A, 1, { pose: "walk", act: "up", flag: 1 }); ride(X + 440, A, 1, { ...bishop(A), pose: "amble", act: "point", bare: 1 }, 3); ride(X + 665, A, 1, { ...lord(A), pose: "walk", act: "up", flag: 1 });
+    man(X + 815, A, 1, { act: "hold", flag: 1, coat: "scaleT", hat: "great" }, 4); imp(X + 890, "dog", 1, { act: "hold", flag: 0 }, 6, .72); ride(X + 1010, A, 1, { pose: "amble", act: "horn", bare: 1 }, -2); return w; };
+
+  S1.feast = X => { const w = 900, c = X + w/2 + 10; title("HIC " + B.n[0] + " FACIT PRANDIVM", c); title("ET NON CVRAT BELLVM", c, 134, 22);
+    tree(X + 50, 1);
+    const seat = (dx, o) => at(c + dx, GROUND - 26, 1.04, dx < 0 ? 1 : -1, 100, () => foot({ h: B, act: "none", ...o }), 3);
+    seat(-215, { robe: "olive", hat: "hood", hood: "brown", act: "drink" }); seat(-110, { robe: "white", stole: "gold", hat: "mitre", beard: "white", act: "point" });
+    seat(6, { robe: B.c1, hat: "crown", beard: B.beard, cape: B.cape, act: "drink" }); seat(116, { robe: "rose", long: 1, hair: "gold", hat: "crown", act: "up" }); seat(215, { tunic: "blue", hair: "brown", act: "drink", near: true });
+    add(c - 290, c + 290, q => { g.translate(c, GROUND - 12);
+      for (const x of [-240, 240]) FS([[x - 7,10],[x - 5,-60],[x + 5,-60],[x + 7,10]], "brown", 1.5); FS([[-278,-74],[278,-74],[266,-58],[-266,-58]], "gold", 0);
+      const d = [[-262,-58,1]]; for (let i = 0; i <= 12; i++) d.push([-262 + i*524/12, -18 + (i % 2 ? 10 : 0)]); d.push([262,-58,1]); FS(sp(d, true, 4), "white", 1.57); for (let x = -230; x < 240; x += 42) S_([[x,-54],[x - 2,-20]], "rose", 1.8); S_([[-262,-50],[262,-50]], "red", 3);
+      for (const x of [-190, -60, 60, 180]) { FS(sp([[x - 22,-82,1],[x - 14,-70],[x + 14,-70],[x + 22,-82,1]], true, 4), q.pick(["red","teal"]), 0, "ink", 1.8); const t = q.i(0, 2);
+        if (t === 0) { FS(sp([[x - 17,-84],[x,-96],[x + 15,-86],[x + 24,-92,1],[x + 22,-80,1],[x,-80]], true), "teal", 0, "ink", 1.7); S_([[x - 9,-87],[x - 8,-87]], "ink", 2); } else if (t === 1) FS(sp([[x - 18,-82],[x - 9,-99],[x + 10,-98],[x + 18,-82]], true), "brown", 0, "ink", 1.7); else for (const u of [-8, 2, 11]) FS(ell(x + u,-86 - (u === 2 ? 6 : 0),6), "red", 0, "ink", 1.4); }
+      inT(125,-78, 0, .6,.6, r2 => FS(sp([[-30,-2],[-30,-22],[0,-30],[30,-22],[30,-2],[0,6]], true), "gold", 0)); }, 4);
+    imp(X + 110, "hare", 1, { act: "drink", h: B, tunic: "red" }, 6, .8); man(X + w - 60, B, -1, { act: "horn", tunic: "green", hat: "jester" }, 6); engine(c - 90, GROUND + 8, .8, 1, () => beast("wolf","brown","buff"), 6, 70); imp(c + 120, "cat", -1, { act: "up", tunic: "teal" }, 10, .52); return w; };
+
+  S1.fleet = X => { const w = 1500; title("HIC " + A.n[0] + " NAVIGAT PER LACVM", X + w/2); range(X + 20, X + w - 20, 190, 265, { y: -62 });
+    const yl = slope(X, w, () => GROUND - 66); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, yl, "olive", "buff"), 2.9);
+    add(X - 10, X + w + 10, () => { const a = sp([[X + 34,BOT - 4],[X + 62,484],[X + 112,446],[X + 190,422]]); for (let x = X + 210; x <= X + w - 210; x += 20) a.push([x, 420 + 2*Math.sin(x*.05)]); a.push(...sp([[X + w - 190,422],[X + w - 112,446],[X + w - 62,484],[X + w - 34,BOT - 4]])); F(a, "teal", 0); clipTo(a, () => {
+      for (let y = 428, k = 0; y < BOT - 6; y += 13, k++) { const p = []; for (let x = X; x < X + w; x += 12) p.push([x, y + 3.6*Math.sin(x*.13 + k*1.7)]); S_(p, ["blue","white","navy"][k % 3], 2); } }); S_(a, "ink", 2.2); }, 4.35);
+    const l = [[.2, 440, .5], [.42, 446, .56], [.62, 438, .46], [.28, 480, .95], [.56, 484, 1.02]];
+    for (const [u, y, s] of l) add(X + w*u - 170*s, X + w*u + 180*s, scaled(s < .9 ? .75 : 1, q => inT(X + w*u, y, q.r(-.04, .04), s, s, () => ship(A, q))), 4.4 + y/1000);
+    add(X + w - 360, X + w - 40, () => { g.translate(X + w - 200, 486); for (const [x, s] of [[-96,.8],[-40,1]]) { const p = sp([[x - 30*s,14,1],[x - 18*s,-32*s],[x,-46*s],[x + 18*s,-32*s],[x + 30*s,14,1],[x + 12*s,10],[x,-20*s],[x - 12*s,10]], true); FS(p, "green", 1.2, "ink", 2.4); }
+      FS(limb([[18,16],[22,-40],[34,-86],[12,-118],[-18,-112],[-46,-100]], [34,32,26,28,30,12]), "green", 1.3, "ink", 2.6); FS(limb([[8,-96],[-16,-92],[-38,-84]], [12,12,5]), "green", 0, "ink", 2); for (const x of [-34,-24,-14]) FS([[x,-100],[x + 6,-101],[x + 2,-92]], "white", 1.5, "ink", 1.1); FS(ell(4,-120,5), "gold", 0, "ink", 1.8); S_([[3,-120],[5,-120]], "ink", 2.4); for (let i = 0; i < 4; i++) FS([[36 + i*3 - 2,-96 + i*22],[54 + i,-104 + i*22],[38 + i,-80 + i*22]], "red", 1, "ink", 1.6); S_(sp([[-46,-96],[-62,-92],[-74,-98]]), "red", 2.6); }, 4.89);
+    zones.push({ a: X, b: X + w, k: "fish" }); return w; };
+
+  S1.siegeFar = X => { const w = 1650, c = X + w/2; title("HIC MILITES OBSIDENT CASTRVM", c, 92); range(X, X + w + 20, 170, 270); const yh = slope(X, w, x => GROUND - 52 - 62*Math.exp(-Math.pow((x - c)/330, 2)));
+    add(c - 330, c + 330, q => inT(c, GROUND - 4, 0, 1, 1, () => massif(q, 680, 190, { n: 5, pal: ["buff","olive","gold"] })), 3.6);
+    add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, yh, "olive", "buff"), 4.1);
+    add(c - 230, c + 250, scaled(.76, q => inT(c, GROUND - 96, 0, .76, .76, () => castle(q, B, () => flagAt(3,4,B), false))), 4.2);
+    for (let i = 0; i < 9; i++) ms(c - 92 + i*23, GROUND - 96 - 76 - 46, B, i < 5 ? -1 : 1, r.pick(["spear","bow"])), items[items.length - 1].z = 4.19;
+    for (const d of [-1, 1]) { const x0 = d < 0 ? X + 40 : c + 235, x1 = d < 0 ? c - 235 : X + w - 40; host(d < 0 ? c - 215 : c + 20, d < 0 ? c - 20 : c + 215, x => yh(x) + 46, A, -d, { rows: 4, dy: 18, dx: 34, kinds: ["spear","sword","bow","charge","dead"] });
+      host(x0, x1, yh, A, -d, { rows: 5, dy: 15, gaps: [c + d*430, c + d*640], kinds: ["spear","bow","spear","sword","charge"] });
+      engine(c + d*430, GROUND + 4, .92, -d, () => trebuchet("red"), 5); engine(c + d*640, GROUND + 6, .8, -d, () => trebuchet("brown"), 5);
+      for (let i = 0; i < 3; i++) { const bx = c + d*r.r(200, 420), by = r.r(170, 250); add(bx - 50, bx + 50, () => inT(bx, by, 0, d, 1, () => { if (i) { FS(sp([[-9,-6],[10,-11],[46,-14,1],[26,-3],[44,6,1],[10,9],[-8,8]], true, 4), "red", 0, "ink", 1.7); F(sp([[-5,-3],[8,-6],[24,-5,1],[8,5]], true, 4), "gold"); } else FS(ell(0,0,9), "brown", 0, "ink", 1.8); }), 4.6); } }
+    zones.push({ a: X + 100, b: X + w - 100, k: "bow" }); return w; };
+
+  S1.siegeClose = X => { const w = 1060, K = X + 560; range(X - 40, X + w + 60, 190, 300, { soft: 1 });
+    title("HIC " + B.n[0] + " TENET CASTELLVM", K); title("PROPTER " + cause[0], K, 134, 22); at(K, GROUND + 2, 1, 1, 270, q => castle(q, B, cause[2]), 3);
+    man(X + 60, A, 1, { act: "bow", tunic: r.pick(["green","red"]), step: 15, hat: "hood", hood: "brown" }); man(X + 152, A, 1, { act: "bow", tunic: r.pick(["gold","blue"]), step: 15 }, 4); man(X + 246, A, 1, { act: "fork", tunic: "olive", beard: "red", step: 14 }, 8);
+    at(K - 197, 426, .8, 1, 100, () => foot({ h: A, act: "sword", helm: "teal", hat: "kettle", hose: "gold", step: 14 }), 6); at(K - 238, 468, .8, 1, 100, () => foot({ h: A, act: "axe", helm: "gold", hat: "cone", coat: "quilt", hose: "red", step: 14 }), 6.1);
+    sky(K - 250, K - 130, 170, 270, 6, 1); man(X + w - 130, B, -1, { robe: "brown", hat: "hood", hood: "brown", act: "crosier", beard: "white" }, 4); man(X + w - 50, B, -1, { act: "point", tunic: "gold" }); zones.push({ a: X, b: X + 420, k: "bow" }); return w; };
+
+  S1.beasts = X => { const w = 1320, c = X + w/2; title("HIC LEPORES PVGNANT CVM COCLEIS", c); title("ET BESTIAE RIDENT", c, 134, 22); tree(X + 60, 1);
+    const rider = (x, o, dir, c1) => { at(x, GROUND + 4, 1, dir, 120, q => { g.save(); g.scale(2,2); snail(c1, "buff"); g.restore(); inT(-8,-72, 0, .84,.84, () => foot({ ...o })); }, 5); };
+    const H = { beast: "hare", fur: "white", fur2: "rose", hose: "white", h: A };
+    imp(X + 150, "donkey", 1, { act: "up", tunic: "red" }, 0, 1.05); add(X + 30, X + 140, () => inT(X + 134, GROUND - 62, .1, -1.7, 1.7, () => horn(0, 0, 0)), 5);
+    for (let i = 0; i < 3; i++) add(X + 10, X + 70, () => S_(sp([[X + 42 - i*5,GROUND - 110 + i*20],[X + 32 - i*5,GROUND - 116 + i*20],[X + 24 - i*5,GROUND - 108 + i*20],[X + 12 - i*5,GROUND - 114 + i*20]]), "olive", 2.6), 5);
+    imp(X + 265, "pig", 1, { act: "horn" }, 4, .95); imp(X + 375, "hare", 1, { act: "bow", tunic: "green" }, 0, 1.05); imp(X + 475, "hare", 1, { act: "spear", armed: 1, hat: "cone" }, 5, 1.08); rider(X + 605, { ...H, act: "sword", tunic: "red", armed: 1, hat: "kettle", near: true }, 1, "teal");
+    rider(X + 775, { h: B, act: "spear", near: true, hat: "great", helm: "teal" }, -1, "red"); imp(X + 890, "cat", -1, { h: B, act: "axe", hat: "kettle" }, 4, 1.02); imp(X + 990, "fox", -1, { h: B, act: "crosier", robe: "white", tunic: null, stole: "gold", hat: "mitre" }, 0, 1.12);
+    for (let i = 0; i < 3; i++) at(X + 1075 + i*52, GROUND + 6, .8, -1, 50, () => bird(["white","buff","white"][i], "rose"), 5.1 + i*.01); imp(X + 1265, "goat", -1, { h: B, act: "drink" }, 0, 1.02);
+    zones.push({ a: X, b: X + w, k: "odd" }); return w; };
+
+  S1.armiesFar = X => { const w = 1900, c = X + w/2; title("HIC DVO EXERCITVS CONVENIVNT", c, 92); range(X, X + w + 20, 230, 330); const y = slope(X, w, x => GROUND - 66 - 36*Math.pow(Math.abs(x - c)/(w/2), 1.5));
+    add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    host(X + 30, c - 95, y, A, 1, { rows: 5, dy: 16, horse: 1, charge: 1 }); host(c + 95, X + w - 30, y, B, -1, { rows: 5, dy: 16, horse: 1, charge: 1 });
+    for (let i = 0; i < 26; i++) { const x = c + r.r(-105, 105), o = r.ok(.5); ms(x, y(x) + r.r(0, 66), o ? A : B, o ? 1 : -1, r.pick(["sword","sword","charge","dead","lance"])); }
+    sky(c - 420, c + 420, 250, 318, 0, 1); for (let i = 0; i < 46; i++) { const t = r.r(-1, 1), x = c + t*430, yy = 246 + 90*t*t + r.r(-16, 16), d = i % 2 ? 1 : -1; add(x - 16, x + 16, () => S_([[x - 9, yy - d*t*7],[x + 9, yy + d*t*7]], "brown", 1.7), 4.05); }
+    zones.push({ a: X + 300, b: X + w - 300, k: "dead" }); return w; };
+
+  S1.battle = X => { const w = 1900, mid = X + w/2; title("HIC PVGNANT MILITES", mid - 330); title("ET CECIDERVNT SIMVL", mid + 330); title("HOMINES ET EQVI", mid, 134, 22);
+    const yb = slope(X, w, x => GROUND - 62 - 8*Math.sin(x*.012)); range(X, X + w, 200, 290, { soft: 1 });
+    add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, yb, "green", "buff"), 3);
+    const acts = ["couch","throw","sword","sword","couch"];
+    for (let i = 0; i < 13; i++) { const x = X + 90 + i*(w - 180)/12 + r.r(-20, 20), h = x < mid + r.r(-260, 260) ? A : B, d = h === A ? 1 : -1, k = { ...mount(h), near: d < 0, pose: r.pick(["gallop","gallop","rear"]), act: r.pick(acts) }; add(x - 160, x + 160, () => inT(x, yb(x) + 8, 0, d*.78, .78, () => knight(k)), 3.5); }
+    let afoot = false;
+    for (let i = 0; i < 12; i++) { const x = X + 80 + i*(w - 160)/11 + r.r(-18, 18), h = r.ok(x < mid ? .78 : .22) ? A : B, d = h === A ? 1 : -1;
+      if (Math.abs(x - mid) < 100) continue;
+      if (i === 3 || i === 8 || afoot || r.ok(.6)) { afoot = false; ride(x, h, d, { ...(i === 3 ? { ...lord(A), h: A } : i === 8 ? { ...lord(B), h: B } : {}), pose: r.pick(["gallop","gallop","rear"]), act: i === 3 || i === 8 ? "sword" : r.pick(acts), flag: r.ok(.25) ? 1 : 0 }, r.r(-6, 12), 1); }
+      else { afoot = true; man(x - 34, A, 1, { act: r.pick(["spear","axe","sword"]) }, r.r(4, 14)); man(x + 40, B, -1, { act: r.pick(["spear","axe","sword"]) }, r.r(4, 14)); } }
+    { const m = mount(r.pick([A, B])), a = r.r(2.5, 2.9); add(mid - 180, mid + 190, () => inT(mid + 4, GROUND - 92, a, .9, .9, () => { g.translate(0, 90); horse({ ...m, pose: "gallop", neck: .35 }); }), 5); }
+    for (const [dx, y, a, h] of [[-120,-196,-1.1,A],[95,-224,1.9,B]]) add(mid + dx - 130, mid + dx + 130, () => inT(mid + dx, GROUND + y + 70, a, .95, .95, () => { g.translate(0, 66); foot({ h, act: "up", helm: "gold", hose: "gold", step: 22, dead: 1, hat: "cone" }); }), 5.2);
+    for (let i = 0; i < 14; i++) { const x = X + r.r(60, w - 60), k = i % 3, a = r.r(-.5, .5), h = r.pick([A, B]); add(x - 60, x + 60, () => inT(x, GROUND + 10, a, .8, .8, () => { if (k === 0) { S_([[-40,0],[10,-3]], "brown", 3.2); S_([[10,-3],[17,-11]], "brown", 2); } else if (k === 1) sword([0,0], 0); else headgear("cone", "gold"); }), 6); }
+    sky(X + 100, X + w - 100, 172, 225, 16, 1); zones.push({ a: X, b: X + w, k: "dead" }); return w; };
+
+  S1.dragon = X => { const w = 1230; title("HIC DRACO VENIT", X + 300); title("ET DEVORAT EQVITES", X + 300, 134, 22); range(X - 30, X + w, 180, 280, { soft: 1 });
+    const c = r.pick(["green","teal","red"]), D = X + w - 330; add(D - 360, D + 300, () => inT(D, GROUND + 6, 0, -1.08, 1.08, () => dragon(c, c === "red" ? "gold" : "olive", c === "red" ? "blue" : "red")), 4.5);
+    ride(X + 150, A, 1, { ...lord(A), pose: "gallop", act: "couch", flag: 1 }); ride(X + 395, A, 1, { pose: "rear", act: "flee" }, 4); man(X + 560, B, -1, { act: "point", tunic: "gold", back: 1 }, 10); man(X + 636, A, 1, { act: "spear" }, 12, .95); at(D - 40, GROUND + 22, 1, 1, 60, () => { for (const x of [-30, 0, 30]) FS(ell(x, -4, 9), "gold", 0, "ink", 1.6); FS(ell(-14,-14,9), "gold", 0, "ink", 1.6); inT(22,-8, 0, 1, 1, () => headgear("crown")); }, 6); return w; };
+
+  S1.giant = X => { const w = 1150, G = X + 640; title("HIC GIGAS DESCENDIT", G - 280); title("DE MONTIBVS", G - 280, 134, 22); range(X - 20, X + w + 20, 190, 300, { y: 0 }); const y = slope(X, w, x => GROUND - 30); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    add(G - 280, G + 220, scaled(1.95, () => inT(G, GROUND + 14, 0, -1.95, 1.95, () => foot({ h: B, act: "club", tunic: "olive", hose: "linen", beard: "red", hair: "red", helm: null, long: 1, step: 17 }))), 4.45);
+    host(X + 30, G - 110, x => GROUND - 30, A, 1, { rows: 3, dy: 18, kinds: ["spear","charge","bow"] }); host(G + 130, X + w - 30, x => GROUND - 30, B, -1, { rows: 3, dy: 18, kinds: ["spear","charge","bow"] });
+    for (const [dx, yy] of [[-230, GROUND], [-190, GROUND + 10], [205, GROUND + 2], [250, GROUND + 10]]) add(G - 270, G + 270, () => S_(sp([[G + dx, yy - 22],[G + dx*.55, yy - 100],[G + (dx > 0 ? 22 : -22), GROUND - 190]]), "buff", 1.9), 4.55);
+    for (const [dx, yy, a] of [[-58,-120,.5],[40,-250,-.4],[-20,-200,.2]]) add(G + dx - 60, G + dx + 60, q => inT(G + dx, GROUND + yy, a, dx < 0 ? 1 : -1, 1, () => mini({ h: A, kind: "sword" }, q)), 4.6);
+    zones.push({ a: X, b: X + w, k: "dead" }); return w; };
+
+  S1.death = X => { const w = 1300; title("HIC MORS VINCIT OMNES", X + w/2); title("REGES ET EPISCOPOS", X + w/2, 134, 22); range(X, X + w, 200, 300, { soft: 1 });
+    const sk = (x, o, y = 0) => at(x, GROUND + 4 + y, 1.1, -1, 120, () => skeleton({ h: B, ...o }), 5 + y*.01);
+    ride(X + 130, A, 1, { pose: "rear", act: "flee" }); man(X + 300, A, 1, { robe: "red", hat: "crown", act: "up", beard: A.beard, cape: A.cape }); man(X + 390, A, 1, { robe: "white", stole: "gold", hat: "mitre", act: "crosier", beard: "white" }, 5); man(X + 480, A, 1, { act: "spear" }, 8);
+    sk(X + 590, { act: "spear" }, 6); sk(X + 690, { act: "scythe", hat: "cone" }, 0); const m = { ...mount(B), c: "linen2", c2: "white", pose: "gallop", neck: .1 };
+    at(X + 870, GROUND + 2, 1.08, -1, 210, () => { horse(m); inT(-2,-62, 0, 1, 1, () => skeleton({ h: B, act: "scythe", ride: 1, hat: "crown", cape: "navy" })); }, 5); sk(X + 1040, { act: "horn" }, 8); sk(X + 1130, { act: "spear", hat: "mitre" }, 2); sk(X + 1225, { act: "scythe", cape: "red" }, 9); zones.push({ a: X, b: X + w, k: "dead" }); return w; };
+
+  S1.avalanche = X => { const w = 1500, M = X + 760; title("HIC MONS CECIDIT SVPER EOS", X + w/2, 92); range(X, M + 10, 200, 290); range(M + 60, X + w, 200, 290);
+    add(M - 360, M + 360, q => inT(M, GROUND - 4, 0, 1, 1, () => massif(q, 700, 345, { pal: ["blue","teal","buff"] })), 2.5); const y = slope(X, w, x => GROUND - 34 - 12*Math.sin((x - X)*.01)); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    for (let i = 0; i < 74; i++) { const t = Math.pow(r(), .75), x = M - 20 + t*260 + r.r(-24 - 70*t, 24 + 70*t), yy = GROUND - 300 + t*300 + r.r(-18, 18), s = r.r(8, 15) + t*r.r(4, 15); add(x - s - 8, x + s + 8, () => { const p = ell(x, yy, s, s*.86, 16); FS(p, "white", x, "blue", 1.9); S_(sp([[x - s*.5,yy + s*.25],[x,yy + s*.5],[x + s*.5,yy + s*.2]]), "teal", 1.4); }, 4.15 + t*.45); }
+    for (let i = 0; i < 12; i++) { const x = M + r.r(40, 330), d = r.r(-2.4, 2.4), yy = GROUND - r.r(0, 120), k = r.pick(["sword","spear","horse"]); add(x - 60, x + 60, q => inT(x, yy, d, 1, 1, () => mini({ h: lose, kind: k }, q)), 4.62); }
+    column(X + 40, M + 20, y, lose, 1, .9); column(X + 60, M - 10, x => GROUND + 2, lose, 1, .9); column(M + 400, X + w - 30, y, lose, 1, .8); column(M + 400, X + w - 30, x => GROUND + 2, lose, 1, .8); return w; };
+
+  S1.rout = X => { const w = 1330; title("ET FVGA VERTERVNT " + lose.n[0] + " ET SVI", X + w/2); range(X, X + w + 60, 190, 300, { soft: 1 });
+    ride(X + 120, win, 1, { pose: "gallop", act: "throw" }, 4); ride(X + 330, win, 1, { ...lord(win), pose: "gallop", act: "sword" }, -2); ride(X + 535, win, 1, { pose: "gallop", act: "couch", flag: 1 }, 6); man(X + 700, lose, 1, { act: "point", step: 24, back: 1, coat: "quilt" }, 10);
+    ride(X + 850, lose, 1, { pose: "gallop", act: "flee" }, 0); ride(X + 1050, lose, 1, { ...lord(lose), pose: "gallop", act: "flee" }, 5); imp(X + 1225, "hare", 1, { act: "up", back: 1, step: 24, tunic: lose.c1 }, 8, .9); sky(X + 560, X + 1150, 190, 250, 9, 1); zones.push({ a: X, b: X + 800, k: "dead" }); return w; };
+
+  let X = 0, STOP; const epics = shuffle(["dragon","giant","death"]).slice(0, 2), mid = shuffle(["feast","fleet"]);
+  for (const s of ["title","marchFar","marchClose",mid[0],mid[1],"siegeFar","siegeClose","beasts","armiesFar","battle",epics[0],"avalanche",epics[1],"rout"]) { war.at.push([s, X]); X += S1[s](X); }
+
+  // the end: unfinished, like the original
+  const sk = fn => q => { SKETCH = true; try { fn(q); } finally { SKETCH = false; } };
+  STOP = X + 90; const E = X;
+  ride(E + 50, lose, 1, { pose: "gallop", act: "flee" });
+  const last = { ...mount(lose), pose: "gallop", act: "flee", near: false };
+  add(E + 90, E + 460, sk(() => inT(E + 290, GROUND + 2, 0, 1.06, 1.06, () => knight(last))), 5);
+  add(E + 220, E + 660, sk(q => inT(E + 440, GROUND + 4, 0, 1, 1, () => massif(q, 400, 300, { n: 5 }))), 2);
+  { const t = "ET CETERA", w = textW(t, 25); add(E + 250, E + 260 + w, sk(() => text(t, E + 250, 102, 25, ["ink"])), 9); }
+  add(E + 70, E + 260, () => { g.translate(E - 4480, 0); S_(sp([[4568,500],[4615,488],[4650,505],[4668,470],[4690,440]]), "red", 2.6); S_([[4684,452],[4706,404]], "teal", 4); }, 7);
+  war.at.push(["end", E - 200]); war.guests = epics.map(e => ({ dragon: "a dragon", giant: "a giant", death: "Death" })[e]);
+  LEN = E + 680;
+
+  // ground and borders
+  for (let a = 0; a < STOP; a += 400) add(a - 10, Math.min(a + 410, STOP), () => groundStrip(a, Math.min(a + 400, STOP - 10), hash(seed) % 7), 4.3);
+  const zone = x => (zones.find(z => x >= z.a && x + 150 < z.b) || {}).k;
+  for (const top of [1, 0]) {
+    const y0 = top ? 10 : BOT, y1 = top ? TOP : 590, f = y1 - 10;
+    for (const y of [y0, y1]) for (let a = 0; a < STOP; a += 400) add(a, Math.min(a + 402, STOP), () => { const b = Math.min(a + 400, STOP - 10); S_([[a, y],[b, y]], "ink", 3); S_([[a, y + (y === y0 ? 4 : -4)],[b, y + (y === y0 ? 4 : -4)]], y === y0 ? "gold" : "red", 2); }, 8);
+    let b = 8, dir = 1, lastOdd = "";
+    while (b < STOP - 190) {
+      const w = r.r(138, 172), X = b, c = r.pick(HORSE), c2 = other(HORSE, c), fl = dir, z = zone(X), cx = X + w/2 + 20, put = fn => add(X, X + w + 34, q => inT(cx, f, 0, 1, 1, () => fn(q)), 7);
+      add(X - 10, X + 40, () => { const u = fl > 0 ? [[X, y1 - 6],[X + 22, y0 + 6]] : [[X + 22, y1 - 6],[X, y0 + 6]]; S_(u, c, 4); S_(u.map(p => [p[0] + 8, p[1]]), c2, 4); }, 7);
+      const u = r(), h = r.pick([A, B]);
+      if (!top && z === "dead" && u < .8) {                       // under the battle: the fallen
+        if (u < .58) { const k = { h, act: "none", near: true, dead: true, hose: r.pick(["red","gold","blue"]), helm: "gold", coat: r.pick(["mail","quilt","scaleR"]), hat: r.pick(["cone","kettle"]), step: 8 }; put(() => { inT(-46, -18, Math.PI/2, .66, .66, () => foot(k)); S_([[-6,-56],[8,-24]], "brown", 2.2); S_([[-10,-56],[-5,-51],[0,-58]], "red", 2); }); }
+        else if (u < .7) put(() => { shield(h, -26,-28, 1.3, .7); inT(12,-14, -.3, .8, .8, () => sword([0,0], 0)); }); else put(q => { inT(-20,0, 0, .95,.95, () => beast("wolf","brown","red")); inT(36,2, 0, -.8,.8, () => bird("navy","ink")); });
+      } else if (!top && z === "bow" && u < .85) put(() => { for (const x of [-38, 14]) inT(x,0, 0, .42,.42, () => foot({ h: A, act: "bow", tunic: x < 0 ? c : c2, hose: "buff", hat: x < 0 ? "hood" : null, hood: "brown", step: 15 })); });
+      else if (!top && z === "fish" && u < .7) put(() => { for (const x of [-30, 34]) inT(x, -2, 0, fl*.8,.8, () => { FS(sp([[-40,-44,1],[-28,-29],[0,-44],[30,-28,1],[0,-14],[-28,-24],[-40,-12,1],[-35,-28]], true), x < 0 ? c : c2, 0, "ink", 2); S_(ell(19,-31,2,2,8), "ink", 1.4, true); S_(sp([[8,-40],[4,-29],[8,-19]]), "white", 2); }); });
+      else if (u < (z === "odd" ? .95 : .5)) { const k = other(Object.keys(ODD), lastOdd); lastOdd = k; const s = k === "joust" || k === "duel" ? .82 : ODDW[k] ? .9 : .76; put(q => { g.scale(fl*s, s); ODD[k](q, h); }); if (!ODDW[k]) for (const m of [-1, 1]) add(X, X + w + 34, () => inT(cx + m*62, f + 2, 0, 1, 1, () => sprig("green", c2 === "brown" ? "red" : c2, .85)), 7); }
+      else { const k = r.pick(["lion","ibex","wolf","hare","bird","bird","lion","cow"]), s = k === "ibex" || k === "hare" ? .78 : .84;          // a facing pair, around a plant
+        put(q => { for (const m of [-1, 1]) inT(m*44,0, 0, -m*s, s, () => creature(k, m < 0 ? c : c2, m < 0 ? c2 : c)); inT(0,2, 0, 1, 1, () => sprig("green", c2 === "brown" ? "red" : c2, .9)); }); }
+      b += w + 18; dir = -dir;
+    }
+  }
+  items.sort((a, b) => a.z - b.z || a.n - b.n);
+}
+
+// ---------- cloth ----------
+function linen() {
+  const t = tile(128, x => {
+    const r = RNG(7); x.fillStyle = "#e2d3b0"; x.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 128; i += 1.6) {
+      x.fillStyle = `rgba(${r.ok(.5) ? "255,248,225" : "120,88,45"},${r.r(.03, .17)})`; x.fillRect(0, i, 128, 1.1);
+      x.fillStyle = `rgba(${r.ok(.5) ? "255,248,225" : "120,88,45"},${r.r(.03, .17)})`; x.fillRect(i, 0, 1.1, 128);
+    }
+    for (let i = 0; i < 70; i++) { x.fillStyle = `rgba(110,80,40,${r.r(.08, .2)})`; const l = r.r(5, 26); r.ok(.5) ? x.fillRect(r.r(0, 128 - l), r.r(0, 127), l, 1) : x.fillRect(r.r(0, 127), r.r(0, 128 - l), 1, l); }
+  });
+  linenPat = g.createPattern(t.c, "repeat"); linenPat.setTransform(new DOMMatrix().scale(t.k));
+}
+/** Embroider the stretch [x0, x0+w]. A job can be worked on a few milliseconds at a time. */
+function paint(x0, w) { const j = begin(x0, w); work(j, Infinity); return j.c; }
+function begin(x0, w) {
+  const c = document.createElement("canvas"); c.width = Math.ceil(w*S); c.height = Math.round(H*S);
+  g = c.getContext("2d"); g.scale(S, S); g.translate(-x0, 0);
+  if (!linenPat) linen();
+  g.fillStyle = linenPat; g.fillRect(x0, 0, w + 1, H);
+  for (let i = Math.floor(x0/300) - 2; i <= (x0 + w)/300 + 2; i++) {   // age
+    const r = RNG(hash("age" + i)), x = i*300 + r.r(0, 300), y = r.r(0, H), q = r.r(90, 300), a = r.r(.04, .13);
+    const d = g.createRadialGradient(x, y, 0, x, y, q); d.addColorStop(0, `rgba(125,85,35,${a})`); d.addColorStop(.8, `rgba(125,85,35,${a*.6})`); d.addColorStop(1, "rgba(125,85,35,0)");
+    g.fillStyle = d; g.fillRect(x0, 0, w + 1, H);
+  }
+  return { c, g, x0, w, i: 0, list: items.filter(it => it.x1 + 25 > x0 && it.x0 - 25 < x0 + w), done: false };
+}
+function work(j, ms) {
+  const { x0, w } = j, end = performance.now() + ms; g = j.g; if (!linenPat) linen();
+  while (j.i < j.list.length) { const it = j.list[j.i++]; R = RNG(it.k); g.save(); it.fn(RNG(it.k ^ 99)); g.restore(); if (performance.now() > end) return; }
+  j.done = true;
+  const e = g.createLinearGradient(0, 0, 0, H); e.addColorStop(0, "rgba(70,45,20,.3)"); e.addColorStop(.02, "rgba(70,45,20,0)"); e.addColorStop(.98, "rgba(70,45,20,0)"); e.addColorStop(1, "rgba(70,45,20,.35)");
+  g.fillStyle = e; g.fillRect(x0, 0, w + 1, H);
+}
+
+// ---------- viewing ----------
+const cv = document.getElementById("cloth"), out = cv.getContext("2d"), $ = id => document.getElementById(id);
+let cam = 0, vel = 0, auto = false, chunks = new Map(), seed, dirty = true, last = 0, hold = null;
+const viewW = () => cv.width/S, clamp = () => { const m = Math.max(0, LEN - viewW()); if (cam <= 0 || cam >= m) { vel = 0; } cam = Math.max(0, Math.min(m, cam)); };
+function wipe() { for (const c of chunks.values()) c.width = 0; chunks.clear(); if (job) { job.c.width = 0; job = null; } dirty = true; }
+function size() {
+  const d = Math.min(2, devicePixelRatio || 1), mid = cam + (cv.width ? viewW()/2 : 0);
+  const was = cv.width; cv.width = Math.round(cv.clientWidth*d); cv.height = Math.round(cv.clientHeight*d);
+  const s = cv.height/H;
+  if (Math.abs(s - S) > 1e-4) { S = s; pats.clear(); linenPat = null; wipe(); }
+  if (was) cam = mid - viewW()/2;
+  clamp(); dirty = true;
+}
+function draw() {
+  const a = Math.floor(cam/CHUNK), b = Math.floor((cam + viewW())/CHUNK);
+  const get = i => { if (!chunks.has(i)) { if (job && job.n === i) { work(job, Infinity); chunks.set(i, job.c); job = null; } else chunks.set(i, paint(i*CHUNK, CHUNK)); } return chunks.get(i); };
+  out.fillStyle = "#1d1a17"; out.fillRect(0, 0, cv.width, cv.height);
+  for (let i = a; i <= b; i++) if (i*CHUNK < LEN) out.drawImage(get(i), Math.round((i*CHUNK - cam)*S), 0);
+  if (LEN - cam < viewW()) { out.fillStyle = "#1d1a17"; out.fillRect((LEN - cam)*S, 0, cv.width, cv.height); }
+  for (const i of chunks.keys()) if (i < a - 3 || i > b + 3) { chunks.get(i).width = 0; chunks.delete(i); }
+  return [a, b];
+}
+let range = [0, 0], job = null;
+function frame(t) {
+  const dt = Math.min(50, t - last); last = t;
+  if (auto && !hold) { cam += dt*.045; dirty = true; if (cam >= LEN - viewW()) setAuto(false); }
+  if (!hold && Math.abs(vel) > .01) { cam += vel*dt; vel *= Math.pow(.995, dt); dirty = true; }
+  clamp();
+  if (dirty) { dirty = false; range = draw(); }
+  if (job && (job.n < range[0] - 3 || job.n > range[1] + 3)) { job.c.width = 0; job = null; }
+  if (!job) for (const i of [range[1] + 1, range[0] - 1, range[1] + 2, range[0] - 2, range[1] + 3]) if (i >= 0 && i*CHUNK < LEN && !chunks.has(i)) { job = begin(i*CHUNK, CHUNK); job.n = i; break; }
+  if (job) { work(job, 7); if (job.done) { chunks.set(job.n, job.c); job = null; } }
+  requestAnimationFrame(frame);
+}
+function setAuto(v) { auto = v; $("auto").setAttribute("aria-pressed", v); }
+function weave(s, keep) {
+  seed = String(s).trim() || "1066"; $("seed").value = seed; plan(seed); wipe();
+  if (!keep) { cam = 0; vel = 0; } clamp();
+  const who = h => h.n[1] + " of " + h.l[1];
+  const t = `${who(war.A)} against ${who(war.B)}, over ${war.cause}. ${war.win.n[1]} wins. Also present: ${war.guests.join(" and ")}.`;
+  $("war").textContent = t; cv.setAttribute("aria-label", "Procedural embroidery in the manner of the Bayeux Tapestry: " + t);
+  try { history.replaceState(null, "", "?seed=" + encodeURIComponent(seed)); } catch (e) {}
+}
+cv.addEventListener("pointerdown", e => { hold = { x: e.clientX, t: e.timeStamp }; vel = 0; setAuto(false); cv.setPointerCapture(e.pointerId); cv.classList.add("drag"); });
+cv.addEventListener("pointermove", e => { if (!hold) return; const k = cv.width/cv.clientWidth/S, d = (hold.x - e.clientX)*k, dt = Math.max(1, e.timeStamp - hold.t); cam += d; vel = vel*.6 + d/dt*.4; hold = { x: e.clientX, t: e.timeStamp }; dirty = true; });
+const up = e => { if (hold && e.timeStamp - hold.t > 80) vel = 0; hold = null; cv.classList.remove("drag"); };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+cv.addEventListener("wheel", e => { e.preventDefault(); setAuto(false); vel = 0; cam += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY)*(e.deltaMode ? 20 : 1)*.8; dirty = true; }, { passive: false });
+cv.addEventListener("keydown", e => { const d = { ArrowRight: 120, ArrowLeft: -120, PageDown: 700, PageUp: -700, Home: -1e6, End: 1e6 }[e.key]; if (d) { e.preventDefault(); setAuto(false); cam += d; dirty = true; } });
+$("new").onclick = () => weave(Math.floor(Math.random()*1e6));
+$("seed").onchange = e => weave(e.target.value);
+$("auto").onclick = () => { if (!auto && cam >= LEN - viewW() - 1) cam = 0; setAuto(!auto); };
+$("next").onclick = () => { setAuto(false); vel = 0; const max = LEN - viewW(), q = war.at.find(([, x]) => Math.min(x, max) > cam + 5); cam = q ? q[1] : 0; dirty = true; };
+$("link").onclick = async e => { const b = e.target; try { await navigator.clipboard.writeText(location.href); b.textContent = "Copied"; } catch (x) { prompt("Link", location.href); } setTimeout(() => b.textContent = "Copy link", 1500); };
+$("png").onclick = () => {
+  const keep = S; S = Math.min(S, 16000/LEN); pats.clear(); linenPat = null;
+  const c = paint(0, LEN); S = keep; pats.clear(); linenPat = null;
+  c.toBlob(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "baieaux-" + seed.replace(/[^\w-]+/g, "_") + ".png"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); c.width = 0; }, "image/png"); };
+addEventListener("resize", size);
+weave(new URLSearchParams(location.search).get("seed") || "1066");
+size();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
