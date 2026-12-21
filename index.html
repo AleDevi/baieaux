@@ -30,6 +30,7 @@
     <button id="new">New cloth</button>
     <button id="next">Next scene</button>
     <button id="auto" aria-pressed="false">Embroider</button>
+    <button id="music" aria-pressed="false">Music</button>
     <button id="link">Copy link</button>
     <button id="png">Save PNG</button>
   </div>
@@ -1028,6 +1029,95 @@ function weave(s, x = 0) {
   seed = String(s).trim() || "1066"; $("seed").value = seed; wars = []; told = null; wipe(); cam = x; front = x ? x : -RUN; vel = 0; clamp();
   try { history.replaceState(null, "", "?seed=" + encodeURIComponent(seed)); } catch (e) {}
 }
+// ---------- music ----------
+/* "Ecco la primavera", a ballata for two voices by Francesco Landini (c. 1325-1397). The notes are
+   his; the instruments are made here, and change with the scene in view.
+   Letters are pitches (C-B below middle C, c-b above), figures are lengths in quavers, t is a triplet. */
+const BALLATA = {
+  ripresa: ["a3 g1 f#2|g2 f1 e1 f1 d1|e2 e2 f1 e1|d2 c1 c2 B1|A2 A2 r2|d2 c1 d1 c1 d1|e2 f1 g2 f1|e2 e2 r2|a4 f2|g2 ft et dt e2|d2 d2 r2",
+            "d3 d1 d2|c4 d2|A2 A2 F2|G2 A1 F2 G1|A2 A2 r2|d2 c2 B2|A2 A1 c2 d1|e2 e2 r2|d4 d2|c2 A1 B1 c#2|d2 d2 r2"],
+  piede: ["d3 e1 f2|g2 a1 g2 f#1|a2 a1 g2 a1|f4 r2|a2 f2 g2|a1 g1 ft et dt e2|d2 d2 r2",
+          "d3 A1 A2|G2 c2 B2|d2 e2 d2|f4 r2|d2 d2 c2|A2 B2 c#2|d2 d2 r2"],
+  pause: ["r6|r6", "r6|r6"] };
+// Pythagorean tuning, the one of Landini's time, counted from D
+const PITCH = { c: 8/9, "c#": 243/256, d: 1, e: 9/8, f: 32/27, "f#": 81/64, g: 4/3, a: 3/2, b: 27/16 }, D4 = 293.33;
+const VOICES = Object.fromEntries(Object.entries(BALLATA).map(([k, v]) => [k, v.map(s => s.split("|").map(b => { let u = 0;
+  return b.split(" ").map(q => { const p = q.slice(0, -1), d = q.slice(-1) === "t" ? 2/3 : +q.slice(-1), o = { u, d, f: p === "r" ? 0 : D4*PITCH[p.toLowerCase()]*(p[0] < "a" ? .5 : 1) }; u += d; return o; }); }))]));
+/* Who plays what: up is the upper voice, low the tenor (instrument, octave, loudness); beat is a bar of
+   six quavers: D and d drums, j jingles, B a bell. */
+const SCORING = {
+  title:     { bpm: 104, up: [["organ",0,1]], low: [["organ",0,.7]], drone: .5, beat: "" },
+  march:     { bpm: 122, up: [["flute",1,1],["viol",0,.6]], low: [["viol",0,.8],["lute",0,.6]], drone: .7, beat: "D..d.d" },
+  siege:     { bpm: 126, up: [["reed",0,.8]], low: [["krum",0,.8],["viol",-1,.6]], drone: .8, beat: "D.dd.d" },
+  battle:    { bpm: 144, up: [["reed",0,1],["flute",1,.8]], low: [["reed",0,.7],["krum",-1,.8]], drone: 1, beat: "D.dDdd" },
+  rout:      { bpm: 158, up: [["flute",1,1],["lute",1,.8]], low: [["lute",0,1]], drone: 0, beat: "djdjdj" },
+  avalanche: { bpm: 132, up: [["viol",0,1]], low: [["krum",-1,1],["viol",-1,.8]], drone: .9, beat: "DdDdDd" },
+  feast:     { bpm: 134, up: [["flute",1,.9],["lute",1,.8]], low: [["lute",0,1],["viol",0,.5]], drone: .4, beat: "djjdjj" },
+  fleet:     { bpm: 100, up: [["flute",0,1]], low: [["lute",0,1]], drone: .5, beat: "" },
+  beasts:    { bpm: 138, up: [["krum",0,1],["flute",2,.35]], low: [["krum",-1,1]], drone: 0, beat: "d.jd.j" },
+  peace:     { bpm: 96,  up: [["flute",1,.8]], low: [["lute",0,1]], drone: .35, beat: "" },
+  camp:      { bpm: 84,  up: [["lute",0,1]], low: [["lute",0,.8]], drone: .25, beat: "" },
+  parley:    { bpm: 112, up: [["krum",0,1]], low: [["viol",0,.9]], drone: .3, beat: "d....." },
+  again:     { bpm: 108, up: [["organ",0,1]], low: [["viol",0,.8]], drone: .5, beat: "D....." },
+  dragon:    { bpm: 116, up: [["viol",-1,1],["krum",0,.7]], low: [["reed",-1,.8]], drone: 1, beat: "D..D.d" },
+  giant:     { bpm: 92,  up: [["krum",-1,1]], low: [["viol",-1,1]], drone: .9, beat: "D..D.." },
+  death:     { bpm: 66,  up: [["viol",0,.7]], low: [["organ",-1,.9]], drone: .9, beat: "B....." } };
+const scoring = s => SCORING[s] || SCORING[(s.match(/^(march|siege)/) || ["march"])[0]] || SCORING.march;
+function ensemble(ctx) {      // the instruments, built from oscillators, noise and one plucked string
+  const master = ctx.createGain(), room = ctx.createConvolver(), wet = ctx.createGain(), press = ctx.createDynamicsCompressor(), sr = ctx.sampleRate;
+  const noise = ctx.createBuffer(1, sr, sr), nd = noise.getChannelData(0), rn = RNG(5); for (let i = 0; i < sr; i++) nd[i] = rn()*2 - 1;
+  const hall = ctx.createBuffer(2, sr*2.2 | 0, sr); for (let c = 0; c < 2; c++) { const d = hall.getChannelData(c); let y = 0; for (let i = 0; i < d.length; i++) { const t = i/sr; y += (rn()*2 - 1 - y)*(.5 - .16*t); d[i] = y*Math.exp(-t*3.1); } }   // a small stone church
+  room.buffer = hall; wet.gain.value = .3; press.threshold.value = -16; press.ratio.value = 3;
+  const dry = ctx.createGain(); dry.connect(press); dry.connect(room); room.connect(wet).connect(press); press.connect(master); master.connect(ctx.destination);
+  const wave = a => ctx.createPeriodicWave(new Float32Array(a.length + 1), new Float32Array([0, ...a]));
+  const W_ = { organ: wave([1,.5,.12,.22,0,.05,0,.06]), flute: wave([1,.16,.07,.02]), viol: wave([1,.75,.6,.5,.3,.32,.2,.14,.12,.08,.06,.05]), reed: wave([.6,.8,1,.85,.7,.5,.35,.3,.2,.16,.12,.1,.08,.06]), krum: wave([1,.06,.75,.05,.5,.04,.34,.03,.2,.02,.12]) };
+  const FORM = { organ: [.05,.09,3000,.2,0], flute: [.045,.08,3500,.32,.006], viol: [.09,.14,2300,.17,.005], reed: [.025,.05,3600,.1,.003], krum: [.02,.04,2000,.15,0] };   // attack, release, brightness, level, vibrato
+  const strings = new Map();
+  const string = f => { const N = Math.round(sr/f), key = N; if (strings.has(key)) return strings.get(key);       // Karplus-Strong
+    const b = ctx.createBuffer(1, sr*2.4 | 0, sr), d = b.getChannelData(0), r = RNG(N); let y = 0; for (let i = 0; i <= N; i++) { y += (r()*2 - 1 - y)*.55; d[i] = y; }
+    let m = 0; for (let i = 0; i <= N; i++) m += d[i]/(N + 1); for (let i = 0; i <= N; i++) d[i] -= m;
+    for (let i = N + 1; i < d.length; i++) d[i] = (d[i - N] + d[i - N - 1])*.4985;
+    strings.set(key, b); return b; };
+  const hiss = (t, d, type, fq, q, v) => { const n = ctx.createBufferSource(), f = ctx.createBiquadFilter(), a = ctx.createGain(); n.buffer = noise; n.loop = true; f.type = type; f.frequency.value = fq; f.Q.value = q; a.gain.setValueAtTime(v, t); a.gain.exponentialRampToValueAtTime(1e-4, t + d); n.connect(f).connect(a).connect(dry); n.start(t, (t*7.3) % .9); n.stop(t + d); };
+  const ping = (t, f0, f1, d, v) => { const o = ctx.createOscillator(), a = ctx.createGain(); o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d*.35); a.gain.setValueAtTime(1e-4, t); a.gain.exponentialRampToValueAtTime(v, t + .004); a.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(a).connect(dry); o.start(t); o.stop(t + d); };
+  const pan = p => { const n = ctx.createStereoPanner(); n.pan.value = p; n.connect(dry); return n; }, SIDE = { organ: pan(0), flute: pan(.3), viol: pan(-.35), reed: pan(.15), krum: pan(-.15), lute: pan(.4) };
+  const note = (kind, f, t, d, v) => {
+    const a = ctx.createGain(); a.connect(SIDE[kind]);
+    if (kind === "lute") { const s = ctx.createBufferSource(), b = string(f); s.buffer = b; s.playbackRate.value = f*(Math.round(sr/f) + .5)/sr; a.gain.setValueAtTime(v*.62, t); a.gain.setValueAtTime(v*.62, t + d + .25); a.gain.linearRampToValueAtTime(0, t + d + .7); s.connect(a); s.start(t); s.stop(t + d + .75); return; }
+    const [at, re, lp, lv, vb] = FORM[kind], o = ctx.createOscillator(), F1 = ctx.createBiquadFilter(), end = Math.max(t + at + .02, t + d - .02);
+    o.setPeriodicWave(W_[kind]); o.frequency.value = f; F1.frequency.value = lp; F1.Q.value = .5;
+    a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(v*lv, t + at); a.gain.setTargetAtTime(v*lv*.82, t + at, .25); a.gain.setTargetAtTime(0, end, re/2.5);
+    if (vb && d > .35) { const l = ctx.createOscillator(), k = ctx.createGain(); l.frequency.value = 5.1; k.gain.setValueAtTime(0, t); k.gain.linearRampToValueAtTime(f*vb, t + Math.min(d, .6)); l.connect(k).connect(o.frequency); l.start(t); l.stop(end + re*3); }
+    if (kind === "flute" || kind === "organ") hiss(t, .06, "bandpass", f*2, 2, v*.05);
+    o.connect(F1).connect(a); o.start(t); o.stop(end + re*3); };
+  const drum = (c, t, v) => { if (c === "D") { ping(t, 135, 62, .5, .5*v); hiss(t, .05, "lowpass", 900, .7, .2*v); } else if (c === "d") { ping(t, 230, 150, .16, .16*v); hiss(t, .05, "bandpass", 1500, .8, .13*v); }
+    else if (c === "j") hiss(t, .09, "highpass", 6500, .7, .07*v); else if (c === "B") for (const [m, a, d] of [[.5,.14,5],[1,.16,3.6],[1.19,.09,2.6],[1.5,.05,2],[2,.08,1.8],[2.74,.04,1.1]]) ping(t, D4/2*m, D4/2*m*.9995, d, a*v); };
+  return { master, note, drum };
+}
+/** Plays on from bar to bar. Each bar asks which scene is in view. */
+function minstrels(ctx, scene) {
+  const e = ensemble(ctx), form = ["ripresa","piede","piede","ripresa","ripresa","pause"]; let part = 0, bar = 0, bpm = 0, next = 0, u = 0;
+  const one = () => {
+    const s = scoring(scene()), k = form[part], V = VOICES[k], full = part === 0 || part === 4, r = RNG(u++); bpm = bpm ? bpm + (s.bpm - bpm)*.45 : s.bpm; const q = 30/bpm, t = next;
+    for (const [v, l] of [[0, s.up],[1, s.low]]) l.forEach(([inst, oct, vol], i) => { if (i && !full) return;           // everybody in the refrain, one to a part elsewhere
+      for (const n of V[v][bar]) if (n.f) e.note(inst, n.f*2**oct, t + n.u*q + r.r(0, .012), n.d*q, vol*(n.u ? .84 : 1)); });
+    if (s.drone) for (const [f, a] of [[D4/2,1],[D4*.75,.6]]) e.note("viol", f, t, q*6 + .12, s.drone*a*.34);
+    [...s.beat].forEach((c, i) => c !== "." && !(c === "B" && bar % 2) && e.drum(c, t + i*q, i ? .75 : 1));
+    next += 6*q; if (++bar === V[0].length) { bar = 0; part = (part + 1) % form.length; } };
+  return { e, fill(until) { if (next < ctx.currentTime) next = ctx.currentTime + .08; while (next < until) one(); } };
+}
+const inView = () => { const x = cam + viewW()*.5, w = wars.find(q => x < q.x1); let s = "title"; if (w) for (const [k, x0] of w.at) if (x0 <= x) s = k; return s; };
+let sound = null, band = null, playing = false, rest = 0;
+function setMusic(v) {
+  playing = v; $("music").setAttribute("aria-pressed", v); clearTimeout(rest);
+  if (v && !sound) { sound = new (window.AudioContext || window.webkitAudioContext)(); band = minstrels(sound, inView); band.e.master.gain.value = 0; }
+  if (!sound) return;
+  if (v) sound.resume(); else rest = setTimeout(() => sound.suspend(), 1200);
+  const m = band.e.master.gain, t = sound.currentTime; m.cancelScheduledValues(t); m.setTargetAtTime(v ? .8 : 0, t, v ? .7 : .25);
+}
+setInterval(() => { if (playing && sound.state === "running") band.fill(sound.currentTime + .6); }, 120);
+document.addEventListener("visibilitychange", () => { if (playing) document.hidden ? sound.suspend() : sound.resume(); });   // no embroidery, no music
+
 cv.addEventListener("pointerdown", e => { hold = { x: e.clientX, t: e.timeStamp }; vel = 0; setAuto(false); cv.setPointerCapture(e.pointerId); cv.classList.add("drag"); });
 cv.addEventListener("pointermove", e => { if (!hold) return; const k = cv.width/cv.clientWidth/S, d = (hold.x - e.clientX)*k, dt = Math.max(1, e.timeStamp - hold.t); cam += d; vel = vel*.6 + d/dt*.4; hold = { x: e.clientX, t: e.timeStamp }; });
 const up = e => { if (hold && e.timeStamp - hold.t > 80) vel = 0; hold = null; cv.classList.remove("drag"); };
@@ -1037,6 +1127,7 @@ cv.addEventListener("keydown", e => { const d = { ArrowRight: 120, ArrowLeft: -1
 $("new").onclick = () => { weave(Math.floor(Math.random()*1e6)); setAuto(true); };
 $("seed").onchange = e => { weave(e.target.value); setAuto(true); };
 $("auto").onclick = () => setAuto(!auto);
+$("music").onclick = () => setMusic(!playing);
 $("next").onclick = () => { vel = 0; reach(cam + 9000); for (const w of wars) for (const [, x] of w.at) if (x > cam + 5) { cam = x; front = Math.max(front, x - RUN); return; } };
 $("link").onclick = async e => { const b = e.target; try { const u = new URL(location.href); u.searchParams.set("seed", seed); if (cam > 1) u.searchParams.set("x", Math.round(cam)); await navigator.clipboard.writeText(u.href); b.textContent = "Copied"; } catch (x) { prompt("Link", location.href); } setTimeout(() => b.textContent = "Copy link", 1500); };
 $("png").onclick = () => {    // the stretch in view, finished, 1800 pixels high

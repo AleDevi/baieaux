@@ -22,6 +22,7 @@ The needle starts by itself: first there is a drawing on the linen, then the woo
 
 - **New cloth** starts another chronicle. Any word works as a seed.
 - **Next scene** jumps ahead.
+- **Music** plays while the needle works.
 - **Copy link** copies the address of the place you are looking at: `?seed=1066&x=5000`.
 - **Save PNG** saves the stretch in view, finished, 1800 pixels high.
 
@@ -34,6 +35,14 @@ Each war has two noble houses, with names, lands, coats of arms, castles and bea
 A war always has a march, a siege, a battle and a rout, seen in turn from far away and from close up. In between, in a different choice and order each time, there may be a fleet on a lake, a camp, a feast, a parley, an avalanche, a moment of peace, hares fighting snails as in the margins of medieval manuscripts, and visits from a dragon, a giant or Death.
 
 The borders hold animals, hybrids and small jokes. Under the battles they hold the fallen.
+
+## The music
+
+*Ecco la primavera*, a ballata for two voices by Francesco Landini (c. 1325–1397), who was an organist in Florence.
+
+The notes are his. The instruments are made in the browser, with no recordings: a portative organ, a recorder, a fiddle, a shawm, a crumhorn, a lute, drums, and a bell for Death. They change with the scene in view, and so does the tempo: a slow lute in the camp, shawms and drums in the battle, crumhorns for the hares and the snails. The tuning is Pythagorean, the one of Landini's time.
+
+The music follows the form of the ballata: refrain, two *piedi*, *volta*, refrain, then a pause before it starts again. The drones, the drums and the choice of instruments are additions. The notes were checked against two modern editions, which differ only in two editorial sharps, in bars 12 and 13; here the first is left out and the second is played.
 
 ## How it works
 
@@ -48,6 +57,7 @@ The Latin is mock-medieval, in the manner of the captions of the original.
 
 - After the Bayeux Tapestry, and the medieval margins that inspired the game Inkulinati.
 - The mountains follow the method of [{Shan, Shui}*](https://github.com/LingDong-/shan-shui-inf) by Lingdong Huang. The code here was written from scratch.
+- Music by Francesco Landini.
 - Idea and direction by Alessandro Devigili, code written with Claude (Anthropic).
 
 ## See also
