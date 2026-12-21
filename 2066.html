@@ -1,0 +1,1263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BAIeaux 2066</title>
+<style>
+  html,body{margin:0;height:100%;background:#1d1a17;color:#e9dcc0;overflow:hidden;
+    font:15px/1.3 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif}
+  body{display:flex;flex-direction:column}
+  #cloth{flex:1;min-height:0;width:100%;display:block;cursor:grab;touch-action:none;outline-offset:-3px}
+  #cloth.drag{cursor:grabbing}
+  footer{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:9px 16px}
+  #war{flex:1 1 300px;min-width:0}
+  button,input{font:inherit;color:inherit;background:#2d2823;border:1px solid #5b5043;border-radius:3px;padding:5px 11px}
+  button{cursor:pointer}
+  button:hover{background:#3d362e}
+  button[aria-pressed=true]{background:#8f3f2b;border-color:#b8624a}
+  input{width:7em}
+  a{color:#d8b76c}
+  :focus-visible{outline:2px solid #d8b76c;outline-offset:2px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+</style>
+</head>
+<body>
+<canvas id="cloth" tabindex="0" role="img"></canvas>
+<footer>
+  <div id="war" aria-live="polite"></div>
+  <div class="row">
+    <label>Seed <input id="seed" maxlength="40" spellcheck="false"></label>
+    <button id="new">New cloth</button>
+    <button id="next">Next scene</button>
+    <button id="auto" aria-pressed="false">Embroider</button>
+    <button id="neon" aria-pressed="false">Neon</button>
+    <button id="music" aria-pressed="false">Music</button>
+    <button id="link">Copy link</button>
+    <button id="png">Save PNG</button>
+    <a href="index.html">Back to 1066</a>
+  </div>
+</footer>
+<script>
+"use strict";
+/* BAIeaux 2066: the same machine, the same cloth, a thousand years later.
+   World units: the cloth is H=600 high. Everything is a polyline, filled with
+   laid-and-couched wool (F) and outlined in stem stitch (S). */
+
+// ---------- randomness ----------
+const hash = s => { let h = 2166136261; for (const c of String(s)) { h ^= c.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+function RNG(a) {
+  const f = () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  f.r = (a, b) => a + (b - a) * f();
+  f.i = (a, b) => Math.floor(f.r(a, b + 1));
+  f.pick = l => l[Math.floor(f() * l.length)];
+  f.ok = p => f() < p;
+  return f;
+}
+
+// ---------- wool ----------
+const H = 600, TOP = 84, BOT = 516, GROUND = 482, CHUNK = 300;
+const W = { red:"#a8452d", rose:"#bd6a50", gold:"#c6963a", buff:"#d9b973", olive:"#747b42", green:"#4a6a4c",
+            teal:"#3f6d70", blue:"#38566f", navy:"#283a4d", white:"#f1e9d6", linen:"#e2d3b0", ink:"#2c2f35", brown:"#6b452f",
+            volt:"#d6e335", glow:"#2fc4bd", laser:"#f0368c", screen:"#2753c9" };      // the last four are for lights
+const HORSE = ["red","gold","teal","olive","blue","rose","buff","brown"];
+let g, S = 1, R = RNG(1), SKETCH = false, TH = 1, pats = new Map(), linenPat;
+
+const rgb = h => [1,3,5].map(i => parseInt(h.substr(i, 2), 16));
+const tint = (h, k) => "rgb(" + rgb(h).map(v => Math.max(0, Math.min(255, Math.round(v * k)))).join() + ")";
+
+function tile(units, draw) {
+  const c = document.createElement("canvas"), n = Math.round(units * S);
+  c.width = c.height = n;
+  const x = c.getContext("2d"); x.scale(n / units, n / units); draw(x);
+  return { c, k: units / n };
+}
+function wool(name, ang) {
+  ang = Math.round(ang * 10) / 10;
+  const key = name + ang + "/" + TH;
+  if (pats.has(key)) return pats.get(key);
+  let t = pats.get("t" + name);
+  if (!t) {
+    const r = RNG(hash(name)), col = W[name];
+    if (name === "mail") t = tile(16, x => {          // ring mail, as drawn on the original
+      x.fillStyle = W.linen; x.fillRect(0, 0, 16, 16);
+      x.strokeStyle = W.ink; x.lineWidth = 1.25;
+      for (const [a, b] of [[4,4],[12,12]]) { x.beginPath(); x.arc(a, b, 3.1, 0, 7); x.stroke(); }
+      x.strokeStyle = W.blue;
+      for (const [a, b] of [[12,4],[4,12]]) { x.beginPath(); x.arc(a, b, 3.1, 0, 7); x.stroke(); }
+    });
+    else if (name.startsWith("scale")) t = tile(16, x => {          // scale armour
+      x.fillStyle = col; x.fillRect(0, 0, 16, 16);
+      for (let y = -8; y <= 16; y += 4) for (let i = -8; i <= 16; i += 8) { x.beginPath(); x.arc(i + (y / 4 & 1)*4, y, 4, 0, Math.PI); x.fillStyle = tint(col, (y / 4 & 1) ? 1.12 : .93); x.fill(); x.strokeStyle = W.ink; x.lineWidth = 1; x.stroke(); }
+    });
+    else if (name === "quilt") t = tile(16, x => {                  // padded coat
+      x.fillStyle = col; x.fillRect(0, 0, 16, 16); x.strokeStyle = W.brown; x.lineWidth = 1.3; x.beginPath();
+      for (let i = -16; i <= 32; i += 8) { x.moveTo(i, 0); x.lineTo(i + 16, 16); x.moveTo(i, 0); x.lineTo(i - 16, 16); } x.stroke();
+    });
+    else t = tile(60, x => {
+      for (let y = 0; y < 60; y += 2.5) {             // laid threads
+        x.fillStyle = tint(col, r.r(.9, 1.08)); x.fillRect(0, y, 60, 2.5);
+        x.fillStyle = "rgba(255,245,215,.17)"; x.fillRect(0, y + .5, 60, .7);
+        x.fillStyle = "rgba(25,12,5,.27)"; x.fillRect(0, y + 1.95, 60, .55);
+      }
+      for (let i = 0; i < 60; i += 12) {              // couching threads, tied down
+        x.fillStyle = "rgba(25,12,5,.28)"; x.fillRect(i + 1.6, 0, .7, 60);
+        x.fillStyle = tint(col, 1.16); x.fillRect(i, 0, 1.6, 60);
+        x.fillStyle = "rgba(25,12,5,.4)";
+        for (let y = (i / 12 % 2) * 5; y < 60; y += 10) x.fillRect(i - .4, y, 2.4, .9);
+      }
+    });
+    if (NEON && !["volt","glow","laser","screen"].includes(name)) { const x = t.c.getContext("2d"); x.setTransform(1, 0, 0, 1, 0, 0); x.fillStyle = "rgba(11,7,22,.2)"; x.fillRect(0, 0, t.c.width, t.c.height); }     // outlines shine, surfaces do not
+    pats.set("t" + name, t);
+  }
+  const p = g.createPattern(t.c, "repeat");
+  p.setTransform(new DOMMatrix().rotate(ang * 180 / Math.PI).scale(t.k / TH));
+  pats.set(key, p);
+  return p;
+}
+const trace = (p, closed) => { g.beginPath(); g.moveTo(p[0][0], p[0][1]); for (let i = 1; i < p.length; i++) g.lineTo(p[i][0], p[i][1]); if (closed) g.closePath(); };
+
+/** Fill a polygon with laid work; ang is the thread direction. */
+function F(p, col, ang = 0) {
+  if (SKETCH) { trace(p, 1); g.fillStyle = linenPat; g.fill(); return; }
+  g.save(); g.translate(.8/TH, 1.3/TH); g.fillStyle = "rgba(60,40,20,.28)"; trace(p, 1); g.fill(); g.restore();
+  if (col === "ink") col = "dark"; trace(p, 1); g.fillStyle = col === "linen" ? linenPat : wool(col, ang); g.fill();
+}
+/** Stem stitch along a polyline. */
+function S_(p, col = "ink", w = 2.3, closed = false) {
+  w /= TH;
+  if (closed) p = p.concat([p[0]]);
+  if (SKETCH) { g.strokeStyle = NEON ? "rgba(190,170,255,.6)" : "rgba(62,52,46,.72)"; g.lineWidth = 1/TH; g.setLineDash([5/TH, 2.5/TH]); trace(p); g.stroke(); g.setLineDash([]); return; }
+  g.lineCap = "round"; g.lineJoin = "round";
+  if (NEON) { g.globalAlpha = .17; g.strokeStyle = W[col]; g.lineWidth = w + 5/TH; trace(p); g.stroke(); g.globalAlpha = 1; }     // it glows
+  else { g.save(); g.translate(.5, .9); g.strokeStyle = "rgba(60,40,20,.25)"; g.lineWidth = w + .5; trace(p); g.stroke(); g.restore(); }
+  const L = 2.3 * w, q = [];
+  let d = 0;
+  for (let i = 1; i < p.length; i++) {
+    const [ax, ay] = p[i-1], [bx, by] = p[i], l = Math.hypot(bx - ax, by - ay);
+    if (!l) continue;
+    while (d <= l) { const t = d / l; q.push([ax + (bx-ax)*t, ay + (by-ay)*t]); d += L; }
+    d -= l;
+  }
+  q.push(p[p.length - 1]);
+  const sh = [[], [], []];
+  for (let i = 1; i < q.length; i++) sh[Math.floor(R() * 3)].push(i);
+  g.lineWidth = w * .86;
+  sh.forEach((l, k) => {
+    g.strokeStyle = tint(W[col], [.85, 1.05, 1.3][k]); g.beginPath();
+    for (const i of l) {
+      const a = q[i-1], b = q[i], dx = b[0]-a[0], dy = b[1]-a[1], m = Math.hypot(dx, dy) || 1, o = w * .2;
+      g.moveTo(a[0] - dy/m*o, a[1] + dx/m*o); g.lineTo(b[0] + dy/m*o + dx*.12, b[1] - dx/m*o + dy*.12);
+    }
+    g.stroke();
+  });
+}
+const FS = (p, col, ang = 0, line = "ink", w = 2.3) => { F(p, col, ang); S_(p, line, w, true); };
+
+// ---------- geometry ----------
+/** Smooth curve through points; a third element of 1 makes that point a corner. */
+function sp(pts, closed = false, n = 7) {
+  const N = pts.length, o = [], at = i => closed ? pts[(i + N) % N] : pts[Math.max(0, Math.min(N - 1, i))];
+  const tan = i => { if (at(i)[2]) return [0, 0]; const a = at(i-1), b = at(i+1); return [(b[0]-a[0])/2, (b[1]-a[1])/2]; };
+  for (let i = 0; i < (closed ? N : N - 1); i++) {
+    const a = at(i), b = at(i+1), u = tan(i), v = tan(i+1);
+    for (let k = 0; k < n; k++) {
+      const t = k/n, t2 = t*t, t3 = t2*t, h1 = 2*t3-3*t2+1, h2 = t3-2*t2+t, h3 = 3*t2-2*t3, h4 = t3-t2;
+      o.push([h1*a[0]+h2*u[0]+h3*b[0]+h4*v[0], h1*a[1]+h2*u[1]+h3*b[1]+h4*v[1]]);
+    }
+  }
+  if (!closed) o.push(pts[N-1].slice(0, 2));
+  return o;
+}
+/** Tapered limb around a centre line. */
+function limb(pts, ws, caps = 1) {
+  const n = 6, c = sp(pts.map(p => [p[0], p[1]]), false, n), l = [], r = [];
+  c.forEach((p, i) => {
+    const a = c[Math.max(0, i-1)], b = c[Math.min(c.length-1, i+1)], dx = b[0]-a[0], dy = b[1]-a[1], m = Math.hypot(dx, dy) || 1;
+    const k = i/n, j = Math.min(ws.length-2, Math.floor(k)), w = (ws[j] + (ws[j+1]-ws[j])*(k-j))/2;
+    l.push([p[0]-dy/m*w, p[1]+dx/m*w]); r.push([p[0]+dy/m*w, p[1]-dx/m*w]);
+  });
+  const cap = (a, b) => { const mx = (a[0]+b[0])/2, my = (a[1]+b[1])/2, vx = a[0]-mx, vy = a[1]-my;
+    return [.6, 0, -.6].map(s => { const t = s * Math.PI/2, f = Math.cos(t); return [mx + vx*Math.sin(t) + vy*f, my + vy*Math.sin(t) - vx*f]; }); };
+  const e = l.length - 1;
+  return caps ? [...l, ...cap(l[e], r[e]), ...r.reverse(), ...cap(r[e], l[0])] : [...l, ...r.reverse()];
+}
+const rot = (p, o, a) => { const c = Math.cos(a), s = Math.sin(a), x = p[0]-o[0], y = p[1]-o[1]; return [o[0]+x*c-y*s, o[1]+x*s+y*c, p[2]]; };
+const ell = (x, y, a, b = a, n = 20) => Array.from({ length: n }, (_, i) => [x + a*Math.cos(i/n*2*Math.PI), y + b*Math.sin(i/n*2*Math.PI)]);
+const inT = (x, y, a, sx, sy, fn) => { g.save(); g.translate(x, y); g.rotate(a); g.scale(sx, sy); fn(); g.restore(); };
+function clipTo(p, fn) { if (SKETCH) return; g.save(); trace(p, 1); g.clip(); fn(); g.restore(); }
+
+// ---------- horses ----------
+const LEGS = {
+  walk:   [[[-60,-94],[-54,-64],[-72,-36],[-67,-9]], [[-50,-92],[-36,-64],[-45,-37],[-34,-9]], [[56,-94],[60,-62],[64,-37],[60,-9]], [[60,-94],[84,-76],[104,-58],[96,-32]]],
+  amble:  [[[-60,-94],[-58,-64],[-82,-38],[-86,-10]], [[-50,-92],[-34,-66],[-38,-38],[-22,-10]], [[56,-94],[70,-64],[80,-38],[86,-10]], [[60,-94],[58,-64],[56,-38],[42,-14]]],
+  gallop: [[[-60,-94],[-64,-64],[-94,-46],[-112,-20]], [[-50,-92],[-46,-64],[-74,-42],[-88,-12]], [[56,-94],[84,-72],[112,-64],[130,-40]], [[60,-96],[92,-86],[122,-82],[144,-64]]],
+  rear:   [[[-60,-94],[-50,-64],[-70,-38],[-62,-9]], [[-50,-92],[-34,-64],[-50,-38],[-40,-9]], [[56,-98],[82,-92],[104,-104],[112,-80]], [[58,-98],[78,-78],[104,-76],[104,-50]]]
+};
+function wheel(x, y, r, c) {
+  FS(ell(x, y, r, r, 28), "navy", 0, "ink", 2.6); FS(ell(x, y, r*.6, r*.6, 22), c, 0, "ink", 1.8);
+  for (let i = 0; i < 6; i++) { const a = i*Math.PI/3; S_([[x, y],[x + Math.cos(a)*r*.58, y + Math.sin(a)*r*.58]], "ink", 1.6); }
+  S_(ell(x, y, r*.8, r*.8, 24), "glow", 2, true); FS(ell(x, y, r*.14, r*.14, 8), "gold", 0, "ink", 1.2);
+}
+/** A motorcycle, where the horse used to be. The rider sits at the same height. */
+function horse({ c, c2, pose = "walk", h, cloth }) {
+  const fast = pose === "gallop";
+  if (fast) for (const [y, l] of [[-62,40],[-54,58],[-46,34]]) S_(sp([[-112,y],[-124 - l*.4,y + 3],[-120 - l,y - 2]]), y === -54 ? "volt" : "laser", 3);
+  wheel(-68, -36, 36, c2);
+  FS(limb([[-24,-60],[-68,-36]], [15,11]), "teal", 0, "ink", 1.9);
+  FS(limb([[-18,-50],[-60,-54],[-114,-60]], [9,10,14], 0), "gold", 0, "ink", 1.9);
+  wheel(92, -36, 36, c2);
+  FS(limb([[74,-112],[86,-74],[92,-36]], [11,10,9]), "teal", 1.4, "ink", 1.9);
+  FS(sp([[-20,-86,1],[-28,-54],[0,-42],[40,-46],[52,-84,1]], true), "navy", 0, "ink", 2); for (const x of [-8, 8, 24]) S_([[x,-76],[x + 3,-52]], "buff", 3);
+  const body = sp([[-112,-122,1],[-70,-112],[-26,-106],[8,-108],[36,-124],[62,-124],[84,-138,1],[104,-116],[118,-98,1],[100,-84],[66,-86],[34,-74],[-20,-82],[-58,-86],[-86,-100]], true);
+  F(body, c, .06); if (cloth) clipTo(body, () => { for (let x = -96; x < 110; x += 26) F([[x,-150],[x + 12,-150],[x - 4,-60],[x - 16,-60]], h.c1, 1.57); }); S_(body, "ink", 2.4, true);
+  S_(sp([[-92,-104],[-40,-94],[20,-92],[70,-102],[98,-100]]), "glow", 2.6);
+  FS(sp([[-60,-112,1],[-34,-122],[-6,-120],[14,-112,1],[-24,-104]], true), "brown", 0, "ink", 1.8);
+  FS([[84,-136],[96,-160],[104,-158],[104,-118]], "white", 1.3, "ink", 1.7);
+  S_(sp([[74,-124],[66,-138],[52,-136]]), "ink", 3.4);
+  FS(ell(110,-101,6,7,12), "volt", 0, "ink", 1.6); S_([[120,-101],[136,-104]], "volt", 2.4); S_([[120,-97],[137,-95]], "volt", 2.4);
+  if (cloth) flagAt(-104, -116, h);
+  return [54,-137];
+}
+// ---------- people ----------
+/** People of 2066. o.race: elf, troll or nothing in particular. o.ai: a machine. o.beast: an animal head. */
+function head(o) {
+  if (o.ai) return robotHead(o);
+  if (o.beast) return animalHead(o.beast, o.fur || "buff", o.fur2 || "rose", o.hat, o.helm);
+  const { hair = "red", eye = true, beard, race } = o, hat = o.hat || null, skin = race === "troll" ? "olive" : "linen";
+  FS(limb([[-2,8],[-2,18]], [13,14], 0), skin, 0, "ink", 1.4);
+  if (hat === "hood") FS(sp([[4,-13],[-8,-17],[-22,-9,1],[-13,2],[-14,19],[9,19],[8,10],[-2,4],[-1,-6],[7,-9]], true), o.hood || "brown", 1.3, "ink", 1.8);
+  else FS(sp([[6,-12],[-6,-13],[-12,-4], ...(o.long ? [[-14,12],[-15,26],[-6,24]] : [[-10,8]]), [-3,4],[2,-6]], true), hair, 1.3, "ink", 1.6);
+  const f = sp([[-5,-9],[-6,4],[-1,11],[5,13],[9,9],[8.5,5],[13.5,1.5],[9.5,-4],[9,-10]], true, 5);
+  F(f, skin); S_(f, "ink", 1.4, true);
+  if (race === "elf") FS([[-1,3],[-3,-4],[-20,-15],[-9,2]], skin, 0, "ink", 1.6);
+  if (race === "troll") { for (const x of [4, 10]) FS([[x - 2,9],[x + 3,9],[x + 1.5,-1]], "white", 1.5, "ink", 1.1); for (const x of [-7, 3]) S_(sp([[x,-9],[x - 6,-19],[x - 1,-26]]), "buff", 4.4); }
+  if (beard) FS(sp([[-6,3,1],[-3,14],[3,25,1],[9,13],[10,6,1],[4,8]], true, 5), beard, 1.5, "ink", 1.5);
+  if (eye) { S_([[3,-3.5],[8,-3.5]], "ink", 1.1); S_([[5.6,-1.6],[6.2,-1.4]], o.aug ? "laser" : "navy", 2); } else { S_([[3,-4],[8,0]], "ink", 1.4); S_([[8,-4],[3,0]], "ink", 1.4); }
+  S_([[4.5,6.6],[8.5,6]], "red", 1.2);
+  if (o.aug) { S_([[-4,-1],[-3,6],[1,9]], "glow", 1.6); F(ell(-4,-2,1.8,1.8,8), "glow"); }
+  headgear(hat, o.helm || "gold");
+}
+/** Four models of machine: visor, screen, eye, dome. */
+function robotHead(o) {
+  const m = o.model || 0, c = o.metal || "white", dead = o.eye === false;
+  FS(limb([[0,8],[0,19]], [8,10], 0), "navy", 0, "ink", 1.4);
+  if (m === 0) { FS(sp([[-12,-9],[-9,-16],[8,-16],[14,-8],[13,6],[6,11],[-8,10],[-12,4]], true, 4), c, 1.5, "ink", 2); FS([[0,-8],[14,-8],[14,-1],[0,-1]], "navy", 0, "ink", 1.3); S_([[3,-4.5],[12,-4.5]], dead ? "ink" : "laser", 2.4); }
+  if (m === 1) { FS([[-14,-17],[14,-17],[14,10],[-14,10]], c, 0, "ink", 2); FS([[-8,-13],[12,-13],[12,6],[-8,6]], "navy", 0, "ink", 1.3); const e = dead ? "red" : "glow"; for (const x of [-3, 7]) dead ? (S_([[x - 2,-9],[x + 2,-5]], e, 1.5), S_([[x + 2,-9],[x - 2,-5]], e, 1.5)) : S_([[x - 2,-5],[x,-9],[x + 2,-5]], e, 1.7); S_(sp(dead ? [[-2,3],[2,0],[6,3]] : [[-2,0],[2,3],[6,0]]), e, 1.6); }
+  if (m === 2) { FS(ell(0,-3,14,13,20), c, 1, "ink", 2); FS(ell(7,-3,6.5,7,14), "navy", 0, "ink", 1.5); FS(ell(8,-3,2.8,3,10), dead ? "ink" : "laser", 0, "ink", 1); S_([[-12,2],[-2,6]], "ink", 1.3); }
+  if (m === 3) { FS(sp([[-13,8,1],[-13,-4],[0,-18],[13,-4],[13,8,1]], true, 5), c, 1.5, "ink", 2); S_([[-13,0],[13,0]], "ink", 1.5); for (const x of [2, 9]) F(ell(x,-5,2.4,2.4,8), dead ? "ink" : "glow"); for (const x of [-7,-2,3,8]) S_([[x,3],[x,6]], "ink", 1.4); }
+  if (m !== 1 && !o.hat) { S_([[-4,-15],[-7,-29]], "ink", 1.8); F(ell(-7,-31,2.6,2.6,8), "laser"); }
+  if (o.hat) inT(0,-6, 0, 1, 1, () => headgear(o.hat, o.helm || "gold"));
+}
+function headgear(hat, c) {
+  if (hat === "helmet") { FS(sp([[-14,12,1],[-16,-6],[-4,-22],[12,-17],[16,-6,1],[15,3],[12,13,1]], true, 5), c, 1.4, "ink", 2.2); FS(sp([[1,-10,1],[14,-9,1],[15,2,1],[3,3,1]], true, 3), "navy", 0, "ink", 1.6); S_([[5,-6],[12,-6]], "glow", 2); S_([[-11,-12],[-4,-18]], "white", 2.4); }
+  if (hat === "mohawk") for (let i = 0; i < 6; i++) { const a = -2.9 + i*.42, x = Math.cos(a), y = Math.sin(a); FS([[x*10 - y*3, y*11 + x*3 - 1],[x*(26 + (i % 2)*5), y*(27 + (i % 2)*4)],[x*10 + y*4, y*11 - x*4 - 1]], i % 2 ? "laser" : c, a, "ink", 1.4); }
+  if (hat === "goggles") { S_([[-11,-7],[10,-8]], "brown", 4); FS(ell(7,-7,5,4.6,12), "glow", 0, "ink", 1.7); }
+  if (hat === "cap") { FS(sp([[-12,-6,1],[-11,-17],[1,-22],[11,-15],[11,-7,1]], true, 5), c, 1.4, "ink", 1.9); FS([[-10,-9],[-25,-5],[-23,-1],[-10,-5]], c, 0, "ink", 1.7); }
+  if (hat === "phones") { S_(sp([[-6,-1],[-10,-16],[1,-21],[8,-15]]), "ink", 3.6); FS(ell(-5,0,5.5,7,12), c, 0, "ink", 1.7); S_(sp([[-4,6],[2,12],[9,10]]), "ink", 1.5); }
+  if (hat === "great") { FS([[-13,-22],[13,-22],[15,10],[4,16],[-12,11]], c, 0, "ink", 2.2); FS([[2,-11],[15,-10],[15,0],[2,0]], "volt", 0, "ink", 1.7); }
+  if (hat === "crown") { FS([[-12,-6],[-14,-24],[-6,-15],[1,-28],[8,-15],[15,-24],[13,-6]], "gold", 0, "ink", 2); for (const x of [-7, 1, 8]) F(ell(x,-10,2.2), "laser"); }
+  if (hat === "mitre") { FS(sp([[-11,-6,1],[-14,-22],[0,-42,1],[14,-22],[12,-6,1]], true), "white", 1.57, "ink", 2); for (const q of [5, 9, 13]) S_(sp([[-q*.7,-22 - q*.5],[0,-22 - q],[q*.7,-22 - q*.5]]), "glow", 2.2); F(ell(0,-19,2.4), "glow"); S_([[-11,-9],[12,-9]], "red", 3); }
+  if (hat === "jester") { for (const [x, y, c1] of [[-22,-16,"red"],[22,-18,"green"],[0,-34,"gold"]]) { FS(sp([[-10,-6,1],[x*.6 - 4,y],[x,y + 4,1],[x*.6 + 5,y + 9],[11,-6,1]], true), c1, 1, "ink", 1.7); F(ell(x, y + 5, 3), "volt"); S_(ell(x, y + 5, 3, 3, 8), "ink", 1, true); } }
+}
+function animalHead(kind, c, c2, hat, helm) {
+  const ear = (p, w, col = c) => FS(limb(p, w), col, 1.4, "ink", 1.5);
+  const M = { hare:[[-4,16],[-2,1],[7,-3],[16,1],[13,17,15,8]], fox:[[-4,16],[-2,0],[8,-2],[23,5],[13,19,14,3]], cat:[[-4,16],[0,-1],[6,-1],[11,2],[13,23,21,11]],
+              dog:[[-4,16],[-2,0],[9,-3],[20,2],[13,18,14,10]], donkey:[[-4,16],[-2,0],[10,2],[24,12],[13,18,15,13]], pig:[[-4,16],[-1,0],[9,1],[18,3],[15,21,17,11]], goat:[[-4,16],[-2,0],[10,3],[21,9],[12,17,12,9]] }[kind];
+  if (kind === "hare") { ear([[-4,-5],[-11,-19],[-13,-35]], [5,8,3], c2); ear([[2,-6],[0,-21],[4,-37]], [5,8,3]); }
+  if (kind === "donkey") { ear([[-5,-6],[-12,-17],[-13,-31]], [5,9,3], c2); ear([[1,-7],[1,-19],[6,-32]], [5,9,3]); }
+  if (kind === "goat") for (const o of [0, 5]) S_(sp([[0 + o,-6],[-4 + o,-20],[-15 + o,-26],[-21 + o,-18]]), o ? "brown" : "ink", 3.4);
+  FS(limb(M.slice(0, 4), M[4]), c, .3, "ink", 1.9);
+  if (kind === "fox" || kind === "cat") for (const x of [-7, 4]) FS([[x - 3,-5],[x,-21],[x + 7,-7]], x < 0 ? c2 : c, 1.5, "ink", 1.5);
+  if (kind === "fox") FS(sp([[2,3],[14,4],[21,7],[8,11],[0,12]], true, 4), "white", 0, "ink", 1.1);
+  if (kind === "cat") for (const y of [1, 5]) S_([[9,y],[25,y*2 - 5]], "ink", 1);
+  if (kind === "dog") FS(sp([[-3,-8],[-12,-2],[-11,12],[-4,9],[0,-3]], true, 4), c2, 1.5, "ink", 1.5);
+  if (kind === "pig") { FS(ell(19,3,3.5,6,10), "rose", 0, "ink", 1.4); FS([[-5,-8],[-4,-20],[6,-9]], c2, 1.3, "ink", 1.4); }
+  if (kind === "goat") FS(sp([[14,14,1],[15,28,1],[20,13,1]], true, 3), c2, 1.5, "ink", 1.3);
+  if (kind === "hare") S_([[15,6],[15,10]], "white", 2.6);
+  if (kind === "donkey") S_([[26,10],[27,12]], "ink", 2);
+  S_(ell(6,-4,2.2,2.2,8), "ink", 1.3, true);
+  if (hat) { g.save(); g.translate(-1,-3); g.scale(.85,.85); headgear(hat, helm || "gold"); g.restore(); }
+}
+const KITE = sp([[-16,-32],[0,-36],[16,-32],[19,-18,1],[19,22,1],[14,34],[0,38],[-14,34],[-19,22,1],[-19,-18,1]], true);
+/** Logos have replaced the coats of arms. */
+function charge(h) {
+  const c = h.c2;
+  if (h.ch === 0) { const p = []; for (let i = 0; i <= 14; i++) { const a = -Math.PI/2 + .62 + i*(Math.PI*2 - 1.24)/14; p.push([Math.cos(a)*13, 3 + Math.sin(a)*13]); } S_(p, c, 4.4); S_([[0,-18],[0,0]], c, 4.4); }                       // power
+  if (h.ch === 1) { for (const q of [8, 16, 24]) S_(sp([[-q*.75,12 - q*.75],[0,12 - q],[q*.75,12 - q*.75]]), c, 4); F(ell(0,14,3.4), c); }   // wifi
+  if (h.ch === 2) F([[5,-26],[-12,4],[-1,4],[-6,28],[13,-6],[2,-6]], c, 1.5);                                                           // bolt
+  if (h.ch === 3) for (let i = 0; i < 8; i++) { const a = i*Math.PI/4; F(ell(Math.cos(a)*13, 1 + Math.sin(a)*13, 1.6 + i*.42, 1.6 + i*.42, 8), c); }   // still loading
+  if (h.ch === 4) { S_([[-13,-2],[0,-18],[13,-2]], c, 5); S_([[-13,14],[0,-2],[13,14]], c, 5); }                                       // upvote
+  if (h.ch === 5) { S_(sp([[-17,1,1],[0,-12],[17,1,1],[0,13]], true), c, 3.6, true); F(ell(0,1,5), c); }                              // eye
+}
+function shield(h, x, y, a, s = 1) { inT(x, y, a, s, s, () => { F(KITE, h.c1, 1.57); clipTo(KITE, () => charge(h)); S_(KITE, "ink", 3, true); F(ell(0,-9,3.4), "gold"); S_(ell(0,-9,3.4), "ink", 1.2, true); }); }
+function arm(a, b, c, col, hand = "linen") {
+  FS(limb([a, b, c], [13,11,8]), col, Math.atan2(c[1]-b[1], c[0]-b[0]), "ink", 1.8);
+  const h = ell(c[0], c[1], 5, 4.6, 12); F(h, hand); S_(h, "ink", 1.4, true);
+}
+function pole(a, b, h, flag) {
+  S_([a, b], "teal", 3.2);
+  const d = Math.atan2(b[1]-a[1], b[0]-a[0]);
+  inT(b[0], b[1], d, 1, 1, () => { FS([[-2,-4],[16,0],[-2,4]], "white", 0, "ink", 1.5); S_([[-16,0],[-4,0]], "laser", 3.6); });
+  if (flag) inT(b[0], b[1], d, 1, 1, () => {
+    const s = Math.cos(d) > .35 ? 1 : -1, p = [[-10,0],[-10,s*-46],[-50,s*-42],[-50,0]];
+    FS(p, h.c1, 1.57, "ink", 1.8); inT(-30, s*-22, -d, .72, .72, () => charge(h));
+  });
+}
+const sword = (a, ang) => inT(a[0], a[1], ang, 1, 1, () => { FS([[4,-3],[52,-2.4],[60,2],[50,2],[4,3]], "white", 0, "ink", 1.5); S_([[8,0],[55,.4]], "laser", 2.4); S_([[4,-7],[4,7]], "gold", 3.4); S_([[-9,0],[3,0]], "brown", 3.6); });
+const horn = (x, y, a, s = 1) => inT(x, y, a, s, s, () => { FS([[2,-3],[14,-4],[40,-20],[42,10],[14,6],[2,3]], "white", .2, "ink", 1.8); FS(ell(41,-5,4,15,16), "red", 1.5, "ink", 1.7); S_([[16,4],[14,16]], "ink", 3.2); });   // a megaphone
+const gun = (x, y, a, beam) => inT(x, y, a, 1, 1, () => { FS([[-20,-4],[-8,-6],[34,-6],[34,-1],[58,-1],[58,3],[20,4],[4,5],[0,16],[-7,15],[-6,5],[-20,8]], "teal", 0, "ink", 1.7); S_([[2,-2],[28,-2]], "glow", 2); if (beam) S_([[62,1],[62 + beam,1]], "laser", 2.6); });
+/** Someone on a motorcycle, facing right; or a machine that did not need one. */
+function knight(k) {
+  const { h, act = "up", near = false, coat = "quilt" } = k;
+  g.save(); if (k.pose === "rear") { g.translate(-66,-36); g.rotate(-.3); g.translate(66, 36); }
+  if (h.ai) { centaur(k); g.restore(); return; }
+  const bit = horse(k);
+  const lean = act === "couch" ? .1 : act === "flee" ? .2 : 0;
+  g.save(); g.translate(0,-118); g.rotate(lean); g.translate(0,118);
+  const A = { up:[[16,-146],[31,-142]], couch:[[-10,-144],[18,-143]], throw:[[14,-150],[34,-160]], sword:[[14,-186],[26,-206]], flee:[[16,-148],[34,-136]], horn:[[18,-152],[22,-176]], point:[[20,-168],[46,-182]] }[act];
+  const weapon = () => {
+    if (act === "up") pole([27,-92],[41,-262], h, k.flag);
+    if (act === "couch") pole([-62,-136],[128,-150], h, k.flag);
+    if (act === "throw") gun(40,-160, -.08, 46);
+    if (act === "sword") sword([26,-206], -.95);
+    if (act === "horn") horn(16,-178, -.25);
+    if (act === "point") S_([[48,-183],[58,-188]], "ink", 2);
+  };
+  if (k.cape) { const fly = k.pose === "gallop" ? 1 : 0;
+    FS(sp([[-2,-168,1],[-30,-158],[-60 - fly*28,-150 - fly*10],[-72 - fly*36,-118 - fly*24,1],[-54 - fly*20,-112 - fly*10],[-44,-94 - fly*16,1],[-28,-104],[-12,-112,1]], true), k.cape, 2.4, "ink", 2.2);
+    S_(sp([[-8,-158],[-32,-140],[-56 - fly*20,-122 - fly*14]]), "glow", 2); }
+  if (near) { weapon(); arm([2,-162], ...A, coat); } else if (!k.bare) shield(h, 34,-148, -.12, .86);
+  arm([6,-160],[26,-148],bit, coat);
+  FS(limb([[4,-118],[22,-94],[13,-64]], [21,16,10]), k.hose, 1.4, "ink", 2);
+  FS(sp([[6,-72,1],[18,-72,1],[33,-61],[32,-56,1],[6,-56,1]], true, 4), "brown", 0, "ink", 1.8);
+  FS(sp([[-11,-166],[-16,-140],[-17,-114],[-10,-104,1],[20,-104,1],[20,-116],[16,-140],[14,-165],[2,-171]], true), coat, 0, "ink", 2.2);
+  S_([[-16,-122],[19,-122]], "red", 3); S_(sp([[-12,-150],[2,-146],[15,-150]]), "glow", 2.4);
+  if (k.surcoat) { const p = sp([[-9,-164,1],[-13,-140],[-14,-126,1],[17,-126,1],[14,-140],[11,-164,1]], true); FS(p, h.c1, 1.57, "ink", 1.8); inT(1,-145, 0, .5, .5, () => charge(h)); }
+  inT(4,-184, 0, act === "flee" ? -1 : 1, 1, () => head(k));
+  if (near && !k.bare) shield(h, 12,-138, .12, .86);
+  if (!near) { weapon(); arm([-2,-160], ...A, coat); }
+  g.restore(); g.restore();
+}
+function roboLimb(p, w, c, joint = "gold") { for (let i = 1; i < p.length; i++) FS(limb([p[i-1], p[i]], [w[i-1], w[i]]), c, Math.atan2(p[i][1] - p[i-1][1], p[i][0] - p[i-1][0]), "ink", 1.8); for (let i = 1; i < p.length - 1; i++) FS(ell(p[i][0], p[i][1], w[i]*.62, w[i]*.62, 10), joint, 0, "ink", 1.5); }
+/** Half machine, half other machine. */
+function centaur(k) {
+  const L = LEGS[k.pose === "rear" ? "gallop" : k.pose || "walk"], c = k.c, c2 = k.c2;
+  const leg = (p, k2) => { roboLimb(p, [22,13,10,7], k2); const [x, y] = p[3]; FS([[x - 7,y + 1],[x - 4,y - 6],[x + 6,y - 6],[x + 12,y + 1],[x + 12,y + 7],[x - 7,y + 7]], "navy", 0, "ink", 1.6); };
+  leg(L[1], c2); leg(L[3], c2);
+  S_(sp([[-78,-108],[-98,-122],[-112,-112],[-124,-128]]), "ink", 3); F(ell(-125,-130,4,4,8), "laser");
+  const b = sp([[-86,-104],[-72,-122],[-30,-126],[30,-126],[60,-122],[74,-102],[60,-84],[20,-78],[-40,-78],[-74,-84]], true); F(b, c, .06);
+  if (k.cloth) clipTo(b, () => { for (let x = -80; x < 80; x += 26) F([[x,-140],[x + 12,-140],[x + 4,-70],[x - 8,-70]], k.h.c1, 1.57); }); S_(b, "ink", 2.4, true);
+  S_([[-66,-98],[52,-98]], "glow", 2.6); for (const x of [-56,-40,-24]) S_([[x,-90],[x + 8,-90]], "ink", 2);
+  leg(L[0], c); leg(L[2], c);
+  if (k.flag && k.act !== "up" && k.act !== "couch") flagAt(-60, -120, k.h);
+  inT(24,-54, k.act === "couch" ? .1 : 0, 1, 1, () => roboTop({ ...k, act: { up: "hold", couch: "spear", throw: "bow", flee: "none" }[k.act] || k.act, flag: k.flag }));
+}
+/** A machine from the belt up; the belt is 62 above the origin. */
+function roboTop(k) {
+  const { h, act = "spear", near = false } = k, metal = k.metal || "white", col = k.tunic || k.robe || metal;
+  const A = ARMS[act] || ARMS.spear, a1 = (s, l) => { roboLimb([s, ...l], [10,8,6], metal); const [x, y] = l[1]; S_([[x,y],[x + 7,y - 5]], "ink", 2.6); S_([[x,y],[x + 8,y + 3]], "ink", 2.6); };
+  if (k.cape) FS(sp([[-2,-118,1],[-20,-104],[-30,-76],[-38,-44,1],[-22,-50],[-8,-46,1],[0,-80]], true), k.cape, 1.7, "ink", 2);
+  const armed = !["axe","club","horn","fork","crosier","bow","none","point","drink","phone"].includes(act);
+  if (near) { footWeapon(k); a1([4,-110], A); } else if (armed) shield(h, 24,-88, -.1, .84);
+  if (act === "bow") a1([6,-108], [[20,-96],[36,-102]]);
+  FS(limb([[0,-82],[0,-62]], [13,20], 0), "navy", 0, "ink", 1.7);
+  FS(sp([[-15,-117,1],[15,-117,1],[13,-92],[9,-78,1],[-9,-78,1],[-13,-92]], true, 5), col, k.tunic ? 1.5 : 0, "ink", 2.2);
+  FS(ell(1,-100,8.5,8.5,14), h.c1, 0, "ink", 1.6); inT(1,-100, 0, .33, .33, () => charge(h));
+  inT(2,-135, 0, k.back || k.act === "flee" ? -1 : 1, 1, () => head({ ...k, ai: 1, metal: k.metal, eye: !k.dead }));
+  if (near && armed) shield(h, 10,-86, .1, .84); else if (!near) { footWeapon(k); if (act !== "none") a1([-5,-110], A); }
+  if (act === "none") a1([-5,-110], [[-8,-90],[2,-74]]);
+}
+const ARMS = { spear:[[-16,-104],[8,-92]], axe:[[-6,-138],[-18,-158]], club:[[-6,-138],[-14,-160]], point:[[18,-104],[40,-118]], hold:[[10,-90],[24,-100]], fork:[[-12,-96],[14,-90]], sword:[[12,-128],[22,-148]], horn:[[16,-106],[20,-124]], drink:[[14,-94],[26,-112]], phone:[[16,-104],[32,-124]], up:[[12,-132],[18,-156]], none:[[8,-88],[12,-68]], crosier:[[10,-90],[24,-100]], bow:[[4,-94],[14,-100]] };
+function footWeapon(k) {
+  const { h, act = "spear" } = k;
+  if (act === "spear") pole([-58,-84],[82,-104], h, 0);
+  if (act === "hold") pole([22,0],[27,-196], h, k.flag);
+  if (act === "axe") { S_([[2,-132],[-44,-186]], "teal", 3.6); inT(-40,-182, -2.28, 1, 1, () => { FS(sp([[-6,0,1],[-12,20],[4,26],[18,20],[8,0,1]], true, 5), "white", 1.5, "ink", 1.9); S_(sp([[-11,20],[4,26],[17,20]]), "laser", 2.6); }); }
+  if (act === "sword") sword([22,-148], -.8);
+  if (act === "fork") { S_([[-50,-70],[62,-104]], "teal", 5); inT(66,-105, -.3, 1, 1, () => S_(sp([[14,-12,1],[2,-10],[-2,0],[2,10],[14,12,1]]), "teal", 6)); }       // a spanner, larger than needed
+  if (act === "crosier") { S_([[24,0],[24,-168]], "gold", 3.4); for (const q of [8, 15, 22]) S_(sp([[24 - q*.7,-170 - q*.6],[24,-170 - q],[24 + q*.7,-170 - q*.6]]), "glow", 2.8); F(ell(24,-170,3.6), "laser"); }
+  if (act === "horn") horn(15,-127, -.3);
+  if (act === "bow") gun(22,-104, -.03, k.beam || 0);
+  if (act === "drink") { FS([[21,-128],[33,-128],[33,-108],[21,-108]], "red", 0, "ink", 1.6); S_([[22,-119],[32,-117]], "white", 2.6); }
+  if (act === "phone") { FS([[28,-140],[42,-144],[47,-122],[33,-118]], "navy", 0, "ink", 1.8); FS([[31,-137],[41,-140],[44,-125],[34,-122]], "glow", 0, "ink", .9); }
+  if (act === "club") { S_([[2,-134],[-58,-174]], "teal", 5); inT(-60,-175, -.98, 1, 1, () => { FS([[-10,-46],[10,-46],[10,2],[-10,2]], "navy", 0, "ink", 2); ["laser","volt","glow"].forEach((c, i) => FS(ell(0,-38 + i*16,5.6,5.6,12), c, 0, "ink", 1.2)); }); }   // a traffic light
+}
+/** Person, machine or beast on foot, facing right, origin between the feet. */
+function foot(k) {
+  const { h, act = "spear", near = false, hose = "navy", tunic, robe, step = 12 } = k, ai = h && h.ai && !k.beast && !k.human;
+  if (ai) {
+    const c = k.metal || "white";
+    if (robe) FS(sp([[-10,-80],[-16,-44],[-22,0,1],[24,0,1],[16,-44],[10,-80]], true), robe, 1.5, "ink", 2);
+    else for (const s of [-step, step]) { roboLimb([[s*.3,-64],[s*.75 + 5,-36],[s,-8]], [11,8,6], c); FS([[s - 7,0],[s - 5,-8],[s + 8,-8],[s + 17,0]], "navy", 0, "ink", 1.7); }
+    return roboTop(k);
+  }
+  const col = robe || tunic || k.coat || "quilt", skin = k.beast ? k.fur : k.race === "troll" ? "olive" : "linen", A = ARMS[act] || ARMS.hold;
+  const leg = (x, c) => { FS(limb([[x*.25,-62],[x*.8,-34],[x,-8]], [15,12,8.5]), c, 1.5, "ink", 1.8); FS(sp([[x-6,-11,1],[x+5,-11,1],[x+17,-3],[x+16,1,1],[x-6,1,1]], true, 4), k.beast ? skin : "brown", 0, "ink", 1.6); };
+  if (k.cape) FS(sp([[-2,-118,1],[-20,-104],[-30,-66],[-36,-24,1],[-22,-30],[-10,-22,1],[0,-70]], true), k.cape, 1.7, "ink", 2);
+  if (k.tail) S_(sp([[-12,-52],[-30,-48],[-36,-64],[-30,-76]]), skin, 4.4);
+  if (!robe) { leg(-step, hose); leg(step, k.hose2 || hose); }
+  if (act === "bow") { arm([4,-110],[22,-98],[42,-104], col, skin); gun(22,-106, -.03, k.beam || 0); }
+  const armed = ((!tunic && !robe) || k.armed) && !["bow","axe","club","horn","fork","crosier","phone","drink"].includes(act);
+  if (near) { if (act !== "bow") { footWeapon(k); arm([4,-110], ...A, col, skin); } } else if (armed) shield(h, 24,-86, -.1, .86);
+  if (robe) { FS(sp([[-10,-116],[-14,-86],[-20,-40],[-27,0,1],[28,0,1],[19,-40],[14,-86],[12,-115],[1,-120]], true), col, 1.5, "ink", 2.2); S_(sp([[-6,-66],[-9,-34],[-12,-4]]), "ink", 1.5); S_(sp([[6,-66],[10,-34],[13,-4]]), "ink", 1.5); S_([[-25,-5],[26,-5]], "glow", 3); if (k.stole) S_([[2,-114],[5,-12]], k.stole, 5); }
+  else FS(sp([[-10,-116],[-13,-90],[-13,-70],[-17,-52,1],[17,-52,1],[13,-70],[13,-90],[12,-115],[1,-120]], true), col, tunic ? 1.5 : 0, "ink", 2.2);
+  if (!robe) { S_([[2,-116],[3,-54]], "ink", 1.6); S_([[-16,-56],[17,-56]], "gold", 2.6); S_(sp([[-12,-98],[-6,-95],[1,-97]]), "glow", 2.2); }
+  inT(3,-133, 0, k.back ? -1 : 1, 1, () => head({ ...k, eye: !k.dead }));
+  if (near && armed) shield(h, 8,-84, .1, .86);
+  else if (!near && act !== "bow") { footWeapon(k); if (act !== "none") arm([-4,-109], ...A, col, skin); }
+  if (act === "bow") arm([-4,-109],[-10,-94],[14,-100], col, skin);
+  if (act === "point") { S_([[42,-120],[52,-124]], "ink", 2); if (tunic || robe) arm([3,-109],[16,-92],[30,-84], col, skin); }
+}
+/** Death has been updated. The head is a screen, and the screen is blue. */
+function skeleton(k) {
+  const b = (p, w = 5) => FS(limb(p, p.map(() => w)), "white", 1.2, "ink", 1.5), { act = "scythe", ride } = k;
+  if (k.cape) FS(sp([[-2,-118,1],[-24,-104],[-40,-66],[-56,-44,1],[-34,-42],[-24,-28,1],[-4,-70]], true), k.cape, 1.9, "ink", 2);
+  if (ride) { b([[0,-58],[20,-40],[14,-12]]); b([[14,-10],[26,-8]], 4); } else { const s = k.step || 12; b([[-3,-58],[-s*.5,-32],[-s,-4]]); b([[-s,-3],[-s + 13,-1]], 4); b([[3,-58],[s*1.2,-34],[s,-4]]); b([[s,-3],[s + 13,-1]], 4); }
+  FS(sp([[-12,-66],[0,-60],[12,-66],[6,-54],[-6,-54]], true), "white", 0, "ink", 1.6);
+  S_([[0,-118],[-1,-62]], "ink", 4.4); S_([[0,-118],[-1,-62]], "white", 2.6);
+  for (let i = 0; i < 5; i++) { const y = -110 + i*8, w = 13 - i; S_(sp([[-w,y - 2],[0,y + 4],[w,y - 2]]), "ink", 3.4); S_(sp([[-w,y - 2],[0,y + 4],[w,y - 2]]), "white", 1.9); }
+  FS([[-20,-158],[22,-158],[22,-122],[-20,-122]], "buff", 0, "ink", 2.2); FS([[-15,-153],[17,-153],[17,-127],[-15,-127]], "screen", 0, "ink", 1.6);
+  g.save(); if (k.flip) { g.translate(1,0); g.scale(-1,1); g.translate(-1,0); } for (const y of [-146,-135]) F(ell(-6,y,2.2,2.2,8), "white"); S_(sp([[8,-151],[2,-145],[2,-136],[8,-129]]), "white", 2.8); g.restore();
+  if (k.hat) inT(1,-150, 0, 1.2, 1.2, () => headgear(k.hat, "gold"));
+  if (act === "scythe") { S_([[-6,-40],[38,-186]], "brown", 3.4); FS(sp([[36,-184,1],[70,-190],[104,-160,1],[74,-176],[38,-174,1]], true), "white", .2, "ink", 1.8); S_(sp([[42,-180],[70,-183],[96,-166]]), "laser", 2.2); }
+  if (act === "spear") pole([-58,-84],[82,-104], k.h, 0); if (act === "horn") horn(15,-127, -.3);
+  b(act === "spear" ? [[-6,-110],[-18,-98],[8,-92]] : act === "horn" ? [[-4,-110],[16,-102],[20,-122]] : [[-6,-110],[10,-92],[16,-112]], 4.4);
+}
+// ---------- the new fauna ----------
+/** Origin at the centre of the body. */
+function drone(c, load) {
+  for (const s of [-1, 1]) { S_([[s*8,-3],[s*30,-12]], "ink", 3); S_([[s*30,-12],[s*30,-19]], "ink", 2.4); S_([[s*30 - 17,-20],[s*30 + 17,-20]], "teal", 3); S_([[s*30 - 12,-23],[s*30 + 8,-23]], "white", 1.4); }
+  FS(sp([[-15,-6],[0,-12],[15,-6],[12,6],[-12,6]], true, 5), c, 0, "ink", 2); FS(ell(5,1,4.5,4.5,10), "navy", 0, "ink", 1.3); F(ell(6,1,2,2,8), "laser");
+  if (load) { S_([[0,8],[0,16]], "ink", 1.5); FS([[-10,16],[10,16],[10,33],[-10,33]], "buff", 0, "ink", 1.7); S_([[0,17],[0,32]], "brown", 2.4); }
+}
+function vacuum(c) { FS(sp([[-32,-3,1],[-31,-13],[-22,-18],[22,-18],[31,-13],[32,-3,1]], true, 5), c, 0, "ink", 2.2); S_([[-31,-8],[31,-8]], "ink", 1.6); FS([[-8,-18],[-6,-23],[8,-23],[10,-18]], "navy", 0, "ink", 1.6); F(ell(20,-13,2.4,2.4,8), "laser"); for (const x of [-20, 18]) S_([[x,-3],[x + 4,0]], "ink", 4); S_([[30,-2],[40,0]], "brown", 1.8); S_([[30,-3],[39,-6]], "brown", 1.8); }
+function cat(c, c2) {
+  const l = (p, k) => FS(limb(p, [11,7,6]), k, 1.5, "ink", 1.6);
+  l([[-13,-22],[-9,-12],[-11,-1]], c2); l([[14,-22],[19,-12],[19,-1]], c2); S_(sp([[-20,-26],[-34,-28],[-37,-46],[-27,-56]]), "ink", 7); S_(sp([[-20,-26],[-34,-28],[-37,-46],[-27,-56]]), c, 4.4);
+  l([[-18,-22],[-21,-12],[-18,-1]], c); l([[9,-22],[10,-12],[11,-1]], c); FS(limb([[-17,-26],[0,-25],[15,-28],[23,-36]], [16,15,15,11]), c, .1, "ink", 2);
+  for (const x of [-9,-2, 5]) S_([[x,-32],[x + 1,-25]], c2, 2.4);
+  for (const x of [20, 31]) FS([[x - 3,-46],[x,-59],[x + 5,-47]], c, 1.5, "ink", 1.5); FS(ell(27,-42,11,9.5,16), c, 0, "ink", 1.9); for (const x of [25, 32]) F(ell(x,-43,1.8,2.2,8), "volt"); for (const y of [-40,-37]) S_([[34,y],[45,y*1.6 + 23]], "ink", 1);
+}
+function robodog(c, c2) {
+  const l = (p, k) => { roboLimb(p, [10,7,5], k); S_([[p[2][0] - 3,p[2][1] + 2],[p[2][0] + 5,p[2][1] + 2]], "ink", 3.4); };
+  l([[-13,-30],[-22,-16],[-13,-3]], c2); l([[20,-30],[11,-16],[22,-3]], c2);
+  FS(sp([[-28,-38],[-22,-44],[24,-44],[32,-40],[32,-30],[24,-25],[-22,-25],[-28,-30]], true, 4), c, 0, "ink", 2); S_([[-20,-34],[18,-34]], "glow", 2.2);
+  l([[-20,-30],[-30,-16],[-20,-3]], c); l([[14,-30],[4,-16],[15,-3]], c);
+  FS(limb([[27,-41],[36,-52],[46,-50]], [9,11,8]), c, .2, "ink", 1.8); F(ell(46,-51,2.6,2.6,8), "laser"); S_([[-26,-42],[-36,-54]], "ink", 2);
+}
+function pigeon(c, c2) { bird(c, c2); FS(ell(21,-54,4.4,4.4,10), "navy", 0, "ink", 1.3); F(ell(22,-54,1.9,1.9,8), "laser"); S_([[16,-59],[12,-70]], "ink", 1.6); F(ell(12,-71,2,2,8), "glow"); }
+// ---------- beasts ----------
+function beast(kind, c, c2) {
+  const big = kind === "cow", hare = kind === "hare", ibex = kind === "ibex";
+  const lg = (p, k) => FS(limb(p, hare ? [12,7,4] : [13,7,5]), k, 1.5, "ink", 1.6);
+  const hop = hare || kind === "wolf" ? 6 : 0;
+  lg([[-14,-24],[-12,-13],[-10 - hop,-1]], c2); lg([[18,-24],[24 + hop,-14],[25 + hop*2,-2 - hop*.6]], c2);
+  if (kind === "lion") { S_(sp([[-24,-28],[-36,-24],[-38,-40],[-28,-46],[-32,-56]]), c, 3.6); FS(sp([[-32,-54],[-39,-62],[-30,-68],[-25,-60]], true, 4), c2, 1, "ink", 1.5); }
+  else if (big) { S_(sp([[-26,-34],[-33,-28],[-32,-12]]), c, 2.8); }
+  else FS(limb([[-22,-28],[-31,-31],[-38 + (hare ? 6 : 0),-34]], [5, kind === "wolf" ? 8 : 5, 3]), c, .4, "ink", 1.5);
+  lg([[-20,-24],[-24,-13],[-21 - hop*1.5,-1]], c); lg([[14,-22],[15 + hop,-12],[14 + hop*2,-1]], c);
+  if (big) FS(ell(-9,-15,6,5,12), "rose", 0, "ink", 1.3);
+  const b = limb(big ? [[-24,-31],[0,-30],[19,-33],[29,-38],[37,-39],[46,-32]] : [[-21,-28],[0,-27],[17,-32],[26,-43],[33,-48],[43,-43]], hare ? [17,13,13,9,10,5] : big ? [20,22,21,14,13,9] : [15,12,17,11,11,6]);
+  FS(b, c, .05, "ink", 2);
+  if (big) { clipTo(b, () => { F(ell(-12,-34,8,7), c2); F(ell(10,-25,7,6), c2); }); S_(b, "ink", 2, true); S_(sp([[34,-46],[33,-54],[39,-58]]), "ink", 2.4); S_(sp([[40,-45],[43,-53],[49,-54]]), "ink", 2.4); S_([[27,-30],[29,-24]], "red", 2); FS([[25,-24],[33,-24],[36,-14],[22,-14]], "gold", 1.5, "ink", 1.5); }
+  if (ibex) for (const o of [0, 5]) S_(sp([[32 + o*.6,-52],[28 + o,-66],[14 + o,-72],[4 + o,-62]]), o ? "brown" : "ink", 4);
+  if (ibex) S_([[39,-39],[37,-32]], "ink", 2.2);
+  if (kind === "lion") for (let i = 0; i < 5; i++) S_(sp([[29 - i*3,-54 + i*5],[22 - i*2,-53 + i*6],[21 - i*2,-46 + i*6]]), c2, 2.8);
+  if (kind === "wolf") FS([[29,-51],[28,-62],[36,-53]], c, 1.5, "ink", 1.5);
+  if (hare) for (const o of [0, 6]) FS(limb([[30 + o*.5,-51],[24 + o,-62],[20 + o,-73]], [4,7,3]), o ? c : c2, 1.2, "ink", 1.4);
+  if (!big) S_([[35,-48],[37,-47.5]], "ink", 2); else S_([[38,-40],[40,-39.5]], "ink", 2.2);
+}
+function bird(c, c2) {
+  for (const x of [-2, 7]) { S_([[x,-14],[x + 2,-1]], "red", 2.2); S_([[x - 3,0],[x + 8,0]], "red", 1.8); }
+  FS(sp([[-14,-24,1],[-40,-10,1],[-36,-18],[-44,-20,1],[-37,-25],[-42,-31,1],[-16,-32,1]], true, 4), c2, .2, "ink", 1.7);
+  FS(limb([[-17,-27],[0,-24],[13,-34],[15,-48],[22,-54]], [12,23,17,9,9]), c, .3, "ink", 2);
+  FS([[25,-57],[36,-52],[25,-50]], "gold", 0, "ink", 1.4); S_([[21,-55],[22.5,-55]], "ink", 2);
+  FS(sp([[8,-34],[0,-40],[-12,-52],[-28,-58,1],[-24,-44],[-12,-28],[2,-22]], true, 5), c2, .8, "ink", 1.8);
+  S_(sp([[2,-32],[-8,-38],[-19,-49]]), c, 1.8);
+}
+function snail(c, c2) {
+  FS(sp([[-34,0,1],[-14,-10],[14,-10],[24,-22],[33,-24],[36,-14],[28,0,1]], true, 5), c2, 0, "ink", 1.8);
+  S_([[30,-24],[34,-38]], "ink", 1.8); S_([[35,-22],[43,-34]], "ink", 1.8);
+  FS(ell(-4,-26,21,20), c, .5, "ink", 2.2);
+  const p = []; for (let i = 0; i < 34; i++) { const a = i*.42, r = 18 - i*.5; p.push([-4 + r*Math.cos(a), -26 + r*Math.sin(a)]); }
+  S_(p, "white", 2.8);
+}
+const creature = (k, c, c2) => k === "bird" ? pigeon(c, c2) : k === "snail" ? snail(c, c2) : k === "drone" ? inT(0,-34, 0, 1, 1, () => drone(c, 1)) : k === "robodog" ? robodog(c, c2) : k === "cat" ? cat(c, c2) : beast(k, c, c2);
+function sprig(c, c2, s = 1) {
+  g.save(); g.scale(s, s);
+  S_(sp([[0,0],[2,-16],[-1,-34]]), c, 3);
+  for (const m of [-1, 1]) { S_(sp([[0,-10],[m*10,-16],[m*13,-28],[m*6,-30]]), c, 2.6); F(ell(m*6,-29,3.6), c2); }
+  FS(sp([[-1,-32,1],[-8,-41],[-1,-54,1],[6,-41]], true, 5), c2, 1.5, "ink", 1.5);
+  g.restore();
+}
+
+/** Marginalia: hybrids, duels and rude noises. All about 60 units tall. */
+const ODD = {
+  gryllus(r, h) { for (const x of [-6, 8]) { S_([[x,-20],[x - 2,-9],[x + 3,-1]], "red", 4); S_([[x,0],[x + 10,0]], "red", 3); } g.save(); g.translate(0,-30); g.scale(1.25,1.25); r.ok(.5) ? head({ hat: r.pick(["helmet","mohawk","goggles","phones"]), beard: r.pick(["red","buff"]), race: r.pick([null,"elf","troll"]) }) : robotHead({ model: r.i(0, 3) }); g.restore(); },
+  snailnet(r, h) { snail("teal","buff"); for (const q of [7, 13, 19]) S_(sp([[-4 - q*.7,-50 - q*.5],[-4,-50 - q],[-4 + q*.7,-50 - q*.5]]), "glow", 2.6); },
+  catvac(r, h) { inT(0,0, 0, 1.15, 1.15, () => vacuum("white")); inT(-4,-20, 0, .8,.8, () => cat(r.pick(["gold","brown","olive"]), "ink")); },
+  parcel(r, h) { inT(0,-38, 0, 1.15,1.15, () => drone("red", 1)); },
+  selfie(r, h) { inT(-4,0, 0, .42,.42, () => foot({ h, beast: r.pick(["pig","donkey","goat"]), fur: "rose", fur2: "red", act: "phone", tunic: "blue", hose: "rose" })); for (const [x, y] of [[34,-52],[42,-40],[30,-34]]) { F(ell(x - 2.4,y,3,3,8), "laser"); F(ell(x + 2.4,y,3,3,8), "laser"); F([[x - 5,y + 1],[x + 5,y + 1],[x,y + 7]], "laser"); } },
+  walkies(r, h) { inT(38,0, 0, .7,.7, () => beast("wolf","brown","buff")); inT(-30,0, 0, .42,.42, () => foot({ h: { ...h, ai: 1 }, act: "point", model: 1, metal: "white" })); S_(sp([[-13,-49],[4,-26],[52,-32]]), "red", 1.8); },
+  banana(r, h) { inT(-6,-20, -1.15, .42,.42, () => { g.translate(0, 60); foot({ h: { ...h, ai: 1 }, act: "up", model: 2, step: 24, metal: "white" }); }); S_(sp([[30,-2],[36,-10],[46,-2]]), "gold", 5); S_(sp([[36,-10],[32,-3]]), "gold", 4); },
+  hunt(r, h) { inT(-40,0, 0, .42,.42, () => foot({ h, beast: "hare", fur: "white", fur2: "rose", act: "bow", beam: 70, tunic: "green", hose: "white" })); inT(44,-34, .15, .8,.8, () => drone("gold")); },
+  joust(r, h) { for (const m of [-1, 1]) inT(m*38,0, 0, -m*.8,.8, () => { vacuum(m > 0 ? "red" : "blue"); inT(-2,-20, 0, .38,.38, () => foot({ h, beast: m > 0 ? "cat" : "hare", fur: m > 0 ? "gold" : "white", fur2: "brown", act: "spear", tunic: m > 0 ? "blue" : "red", hose: "buff" })); }); },
+  sermon(r, h) { inT(-40,0, 0, .33,.33, () => foot({ h: { ...h, ai: 1 }, act: "crosier", robe: "white", hat: "mitre", model: 1 })); for (const x of [6, 46]) inT(x,0, 0, -.5,.5, () => pigeon("white","buff")); },
+  duel(r, h) { inT(-26,0, 0, .42,.42, () => foot({ h, beast: "cat", fur: "gold", fur2: "brown", act: "sword", armed: 1, tunic: "red", hose: "gold", tail: 1 })); inT(28,0, 0, -.42,.42, () => foot({ h: { ...h, ai: 1 }, act: "sword", model: 0 })); },
+  dragon(r, h) { S_(sp([[-52,-10],[-40,-34],[-22,-12],[-4,-30],[14,-14],[30,-34]]), "ink", 9); S_(sp([[-52,-10],[-40,-34],[-22,-12],[-4,-30],[14,-14],[30,-34]]), "green", 6); inT(34,-38, -.4, 1, 1, () => { FS([[-6,-8],[12,-8],[12,8],[-6,8]], "white", 0, "ink", 1.8); FS([[12,-5],[24,-5],[24,5],[12,5]], "gold", 0, "ink", 1.6); S_([[17,-2],[21,-2]], "ink", 2); S_([[17,2],[21,2]], "ink", 2); }); },     // the USB serpent, always upside down
+  fish(r, h) { for (const x of [-8, 8]) S_([[x,-18],[x + 2,-1],[x + 11,0]], "red", 3.4); FS(sp([[-44,-44,1],[-30,-30],[0,-46],[34,-28,1],[0,-14],[-30,-24],[-44,-10,1],[-38,-27]], true), "teal", 0, "ink", 2); for (let x = -18; x < 18; x += 9) S_(sp([[x,-38],[x + 5,-29],[x,-20]]), "white", 1.8); S_(ell(23,-31,2,2,8), "ink", 1.4, true); inT(10,-36, 0, .8,.8, () => headgear("phones", "red")); }
+};
+const ODDW = { hunt: 1, joust: 1, sermon: 1, walkies: 1, duel: 1, selfie: 1 };
+
+// ---------- monsters and machines ----------
+const along = (pts, ws, n = 6) => { const c = sp(pts, false, n); return c.map((p, i) => { const a = c[Math.max(0,i-1)], b = c[Math.min(c.length-1,i+1)], m = Math.hypot(b[0]-a[0],b[1]-a[1]) || 1, k = i/n, j = Math.min(ws.length-2, Math.floor(k)); return { p, n: [-(b[1]-a[1])/m, (b[0]-a[0])/m], w: (ws[j]+(ws[j+1]-ws[j])*(k-j))/2 }; }); };
+/** The great dragon, facing right, about 480 wide and 330 high. */
+function dragon(c, c2, cw) {
+  const P = [[-128,-96],[-166,-134],[-214,-112],[-196,-52],[-130,-38],[-64,-74],[4,-98],[66,-122],[98,-184],[82,-238],[122,-276],[166,-268]], Wd = [4,12,18,27,42,68,88,72,46,36,36,28];
+  const wing = (dx, col) => { const w = sp([[30,-126,1],[-14,-230],[-58,-326,1],[-92,-250],[-156,-284,1],[-148,-212],[-214,-196,1],[-146,-160],[-60,-118,1]], true, 8).map(p => [p[0] + dx, p[1]]); FS(w, col, 1.9, "ink", 2.8); for (const t of [[-58,-326],[-156,-284],[-214,-196]]) S_(sp([[20 + dx,-128],[(t[0]+20)/2 - 8 + dx,(t[1]-128)/2 - 14],[t[0] + dx,t[1]]]), "gold", 3); };
+  wing(56, c2);
+  const leg = (p, k) => { FS(limb(p, [46,28,16,13]), k, 1.3, "ink", 2.4); const [x, y] = p[3]; for (const d of [-4, 8, 19]) FS([[x + d - 5,y - 4],[x + d + 6,y - 3],[x + d + 12,y + 7]], "gold", 0, "ink", 1.5); };
+  leg([[10,-92],[36,-56],[10,-28],[34,-4]], c2); leg([[86,-122],[126,-86],[112,-44],[138,-8]], c2);
+  const A = along(P, Wd);
+  for (let i = 8; i < A.length - 5; i += 3) { const a = A[i], b = A[i+2], o = 15; FS([[a.p[0] + a.n[0]*-a.w, a.p[1] - a.n[1]*a.w],[(a.p[0]+b.p[0])/2 - a.n[0]*(a.w + o),(a.p[1]+b.p[1])/2 - a.n[1]*(a.w + o)],[b.p[0] - b.n[0]*b.w, b.p[1] - b.n[1]*b.w]], "gold", 1.2, "ink", 1.7); }
+  FS(limb(P, Wd), c, .15, "ink", 3);
+  for (let i = 10; i < A.length - 8; i += 1) { const a = A[i]; S_([[a.p[0] + a.n[0]*a.w*.95, a.p[1] + a.n[1]*a.w*.95],[a.p[0] + a.n[0]*a.w*.35, a.p[1] + a.n[1]*a.w*.35]], "buff", 3.4); }
+  for (let i = 14; i < A.length - 12; i += 2) { const a = A[i]; S_(sp([[a.p[0] - 7, a.p[1] - a.w*.35],[a.p[0], a.p[1] - a.w*.35 + 7],[a.p[0] + 7, a.p[1] - a.w*.35]]), c2, 2.4); }
+  leg([[-40,-84],[-14,-52],[-42,-24],[-16,-4]], c); leg([[56,-108],[92,-74],[74,-34],[102,-4]], c);
+  wing(0, cw);
+  FS(limb([[122,-262],[160,-252],[196,-226]], [26,17,6]), c, .5, "ink", 2.4);
+  FS(sp([[170,-262],[230,-250],[214,-242,1],[268,-226],[238,-224,1],[330,-176,1],[250,-204],[262,-190,1],[212,-224],[190,-240]], true, 5), "red", .5, "ink", 1.8); FS(sp([[186,-254],[222,-242],[260,-214,1],[214,-230],[190,-244]], true, 5), "gold", .5, "red", 1.6);
+  FS(limb([[108,-280],[152,-288],[208,-266]], [42,34,13]), c, .2, "ink", 2.6);
+  for (let i = 0; i < 5; i++) { const x = 148 + i*13, y = -270 + i*3.6; FS([[x,y],[x + 8,y + 2],[x + 5,y + 12]], "white", 1.5, "ink", 1.2); }
+  for (const o of [0, 13]) FS(limb([[112 + o,-294],[90 + o,-314],[92 + o,-338]], [13,9,3]), o ? "gold" : "buff", 1.2, "ink", 1.8);
+  FS(ell(148,-289,6,5,12), "gold", 0, "ink", 1.8); S_([[147,-289],[149,-289]], "ink", 2.6); S_([[199,-270],[201,-269]], "ink", 2.6);
+}
+function trebuchet(c = "red") {
+  S_([[-50,-14],[54,-14]], "ink", 6); for (const x of [-38, 0, 38]) wheel(x, -13, 13, "gold");
+  FS([[-34,-26],[34,-26],[22,-54],[-22,-54]], c, 0, "ink", 2.2); FS(ell(0,-58,15,15,16), "teal", 0, "ink", 2);
+  inT(0,-60, -.72, 1, 1, () => { FS([[-40,-13],[64,-9],[64,9],[-40,13]], "white", 0, "ink", 2.2); for (const x of [-22,-4, 14, 32, 50]) S_([[x,-11],[x,11]], x % 4 ? "glow" : c, 3.4); FS(ell(66,0,6,14,16), "navy", 0, "ink", 2); S_([[78,0],[150,0]], "laser", 5); S_([[78,-7],[112,-9]], "volt", 2.4); S_([[78,7],[112,9]], "volt", 2.4); });
+}
+/** The army marches on its stomach: an armoured kebab truck. */
+function elephant(c, h) {
+  FS(sp([[-70,-16,1],[-70,-92,1],[46,-92,1],[50,-70],[78,-62],[92,-40],[92,-16,1]], true, 4), c, 0, "ink", 2.5);
+  FS([[52,-66],[72,-60],[80,-42],[52,-42]], "white", 0, "ink", 1.8); S_([[-70,-30],[92,-30]], "glow", 2.6);
+  FS([[-54,-74],[34,-74],[34,-44],[-54,-44]], "navy", 0, "ink", 2); inT(-18,-14, 0, .42,.42, () => { foot({ h, tunic: "white", hat: "cap", helm: "red", act: "sword", hose: "white", human: 1 }); }); FS([[-70,-16],[92,-16],[92,-44],[-70,-44]], c, 0, "ink", 2); S_([[-70,-30],[92,-30]], "glow", 2.6);
+  for (let i = 0; i < 7; i++) FS([[-60 + i*14,-78],[-46 + i*14,-78],[-46 + i*14 - 3,-66],[-60 + i*14 - 3,-66]], i % 2 ? "white" : "red", 1.5, "ink", 1.3);
+  for (const x of [-46,-8, 64]) wheel(x, -15, 16, "gold");
+  S_([[-44,-92],[-44,-136]], "ink", 2.4); FS(sp([[-53,-98],[-59,-116],[-56,-132],[-32,-132],[-29,-116],[-35,-98]], true), "brown", 0, "ink", 2); for (const y of [-106,-114,-122]) S_([[-56,y],[-32,y - 3]], "gold", 2.2);
+  flagAt(18, -90, h); F(ell(91,-34,4,5,10), "volt");
+}
+/** The fleet was requisitioned from the lake promenade. */
+function ship(h, r) {
+  FS(limb([[84,-34],[118,-60],[110,-112],[92,-146],[106,-172],[128,-168]], [54,40,24,20,22,17]), "white", 1.2, "ink", 2.5);
+  FS([[136,-176],[164,-162],[134,-158]], "gold", 0, "ink", 1.9); S_([[134,-177],[138,-166]], "ink", 4); F(ell(121,-172,3,3,8), "laser");
+  for (let i = 0; i < 5; i++) inT(-62 + i*26,-44, 0, 1.25, 1.25, () => mini({ h, kind: i === 2 ? "banner" : "crew" }, r));
+  FS(sp([[-138,-84,1],[-104,-58],[-40,-48],[40,-48],[96,-54],[126,-40],[112,-12],[60,2],[-60,2],[-112,-18]], true), "white", 0, "ink", 2.6);
+  FS(sp([[-116,-52,1],[-60,-56],[10,-50],[52,-34],[10,-18],[-60,-20]], true), "buff", .2, "ink", 2); for (const x of [-70,-40,-10]) S_(sp([[x,-48],[x + 16,-36],[x + 2,-24]]), "ink", 1.8);
+  FS([[-20,-10],[60,-10],[54,6],[-16,6]], h.c1, 0, "ink", 1.8); S_([[-14,-2],[54,-2]], h.c2, 3);
+  S_(sp([[-120,8],[-140,2],[-156,10]]), "white", 3); S_(sp([[-114,14],[-138,12],[-160,20]]), "glow", 2.4);
+}
+
+// ---------- armies seen from afar: stitches, not portraits ----------
+function mini(k, r) {
+  const { h, kind = "spear" } = k, ai = h.ai, hose = ai ? "ink" : r.pick(["red","navy","green","blue","brown"]), coat = k.coat || (ai ? r.pick([h.c1, h.c1, "white","white"]) : r.pick([h.c1, h.c1, "teal","buff","rose"])), ride = kind === "horse" || kind === "lance";
+  const ln = (a, b, c, w = 2) => S_([a, b], c, w);
+  if (kind === "dead") { g.save(); g.rotate(1.5); }
+  if (ride) { const c = r.pick(HORSE), s = r.r(-3, 3);
+    if (ai) { for (const [x, d] of [[-13,-7 - s],[-9,-2],[9,7 + s],[12,13]]) { ln([x,-15],[x + d*1.5 + 3,-7], c, 2.4); ln([x + d*1.5 + 3,-7],[x + d,0], c, 2.2); } FS(limb([[-16,-18],[15,-18]], [10,10]), c, 0, "ink", 1.2); g.translate(4,-10); }
+    else { for (const x of [-14, 17]) { FS(ell(x,-8,8,8,12), "navy", 0, "ink", 1.3); F(ell(x,-8,2.6,2.6,6), "glow"); } FS(limb([[-20,-20],[-4,-15],[14,-20],[22,-16]], [5,9,8,4]), c, 0, "ink", 1.2); g.translate(-3,-10); ln([1,-11],[7,0], hose, 3.2); }
+  } else if (kind !== "crew") { ln([-1,-13],[-5,0], hose, 3); ln([1,-13],[5,0], hose, 3); }
+  FS(limb([[0,-25],[0,-11]], ai ? [11,8] : [8,11]), coat, 1.5, "ink", 1.2);
+  if (ai) { FS([[-4.5,-37],[5,-37],[5,-28],[-4.5,-28]], "white", 0, "ink", 1.2); ln([0,-33],[5,-33], "laser", 2); ln([-2,-37],[-4,-44], "ink", 1.2); }
+  else { const f = ell(1,-31,3.9,4.2,10); F(f, "linen"); S_(f, "ink", 1.1, true); if (kind !== "peasant") { const c = r.pick(["gold","teal","red","laser","green"]); r.ok(.6) ? FS(sp([[-4,-31,1],[-3,-37],[2,-39],[6,-34],[6,-31,1]], true, 4), c, 1.4, "ink", 1.2) : ln([-4,-35],[3,-41], c, 4); } else ln([-3,-34],[4,-34], "red", 2.4); }
+  if (kind === "spear" || kind === "horse") { ln([6,-4],[11,-56], "teal", 1.7); ln([11,-56],[11.6,-62], "laser", 2.4); }
+  if (kind === "lance") { ln([-12,-19],[34,-24], "teal", 1.8); ln([34,-24],[42,-25], "laser", 2.6); }
+  if (kind === "charge") { ln([-14,-18],[22,-23], "teal", 1.8); ln([22,-23],[29,-24], "laser", 2.4); }
+  if (kind === "sword") { ln([4,-22],[10,-30], coat, 2.6); ln([10,-30],[20,-43], "laser", 2.4); }
+  if (kind === "bow") { ln([2,-21],[19,-23], "ink", 3); if (r.ok(.6)) ln([23,-23.4],[23 + r.r(14, 40),-25], "laser", 1.8); }
+  if (kind === "peasant") ln([6,-6],[13,-48], "brown", 1.8);
+  if (kind === "banner") { ln([7,-2],[7,-84], "teal", 2); FS([[7,-84],[37,-84],[37,-58],[7,-58]], h.c1, 0, "ink", 1.4); inT(22,-71, 0, .5, .5, () => charge({ ...h })); }
+  if (kind === "horn") { ln([5,-28],[13,-31], "white", 3); ln([13,-37],[14,-25], "red", 2.6); }
+  if (["spear","charge","sword","horse","lance"].includes(kind)) { FS([[4,-24],[13,-24],[13,-9],[4,-9]], h.c1, 1.5, "ink", 1.1); ln([8.5,-21],[8.5,-12], h.c2, 1.8); }
+  if (kind === "dead") g.restore();
+}
+
+// ---------- landscape ----------
+/* Mountains follow the construction of Lingdong Huang's shan-shui-inf: one ridge line,
+   repeated and shrunk towards the foot, then planted with very small trees. */
+function field(seed) {
+  const v = (i, j) => { let h = Math.imul(i, 374761393) + Math.imul(j, 668265263) + seed | 0; h = Math.imul(h ^ h >>> 13, 1274126177); return ((h ^ h >>> 16) >>> 0)/4294967296; };
+  return (x, y) => { const i = Math.floor(x), j = Math.floor(y), a = x - i, b = y - j, u = a*a*(3-2*a), w = b*b*(3-2*b); return (v(i,j)*(1-u) + v(i+1,j)*u)*(1-w) + (v(i,j+1)*(1-u) + v(i+1,j+1)*u)*w; };
+}
+function tinyFir(x, y, h, c, line) {
+  const w = h*.3; S_([[x, y + 1],[x, y - h*.3]], "brown", 1.6);
+  const p = [[x - w, y - h*.2],[x - w*.4, y - h*.5],[x - w*.7, y - h*.48],[x, y - h],[x + w*.7, y - h*.48],[x + w*.4, y - h*.5],[x + w, y - h*.2]];
+  F(p, c, 1.57); if (line) S_(p, line, 1.1, true);
+}
+function tinyHut(r, x, y, s = 1, church) {
+  if (church) { const h = r.r(38, 64)*s; FS([[x - 7*s,y + 2],[x - 7*s,y - h],[x + 7*s,y - h],[x + 7*s,y + 2]], r.pick(["teal","blue","white"]), 1.5, "ink", 1.2); for (let v = y - h + 5*s; v < y - 4; v += 6*s) if (r.ok(.75)) S_([[x - 4*s,v],[x + r.r(-1, 4)*s,v]], r.pick(["volt","glow","gold"]), 1.7); S_([[x,y - h],[x,y - h - 14*s]], "ink", 1.3); F(ell(x,y - h - 15*s,1.8*s,1.8*s,8), "laser"); x += 16*s; }
+  const w = 17*s, h = 11*s; FS([[x - w/2,y + 2],[x - w/2,y - h],[x + w/2,y - h],[x + w/2,y + 2]], r.pick(["buff","rose","white"]), 0, "ink", 1.2); FS([[x - w*.68,y - h],[x - w*.3,y - h - 9*s],[x + w*.3,y - h - 9*s],[x + w*.68,y - h]], r.pick(["red","navy"]), 1.2, "ink", 1.2);
+  S_([[x,y - 1],[x,y - 6*s]], "volt", 2.4);
+}
+/** A windmill, but serious. */
+function turbine(x, y, h, a) { S_([[x,y],[x,y - h]], "ink", 2.2); for (let i = 0; i < 3; i++) { const b = a + i*2.094; S_([[x,y - h],[x + Math.cos(b)*h*.42,y - h + Math.sin(b)*h*.42]], "white", 3); S_([[x,y - h],[x + Math.cos(b)*h*.42,y - h + Math.sin(b)*h*.42]], "ink", 1); } F(ell(x,y - h,2.2,2.2,8), "laser"); }
+/** A vertical city, standing among the mountains as if it were one. */
+function arcology(r, w, h, soft) {
+  const n = Math.round(w/26), T = []; for (let i = 0; i < n; i++) { const u = (i + .5)/n - .5; T.push([u*w*.9, h*Math.pow(Math.cos(u*2.7), 1.2)*r.r(.55, 1.05), r.r(20, 38)]); }
+  T.sort((a, b) => b[1] - a[1]).forEach(([x, H, b], i) => {
+    const t = r.r(.55, .95), top = r.i(0, 3), p = [[x - b/2,8],[x - b/2*t,-H],[x + b/2*t,-H],[x + b/2,8]];
+    if (!soft && top === 1) S_([[x,-H],[x,-H - r.r(16, 40)]], "ink", 1.8);
+    FS(p, soft ? "linen" : r.pick(["teal","blue","linen","buff","rose"]), 1.57, soft ? "teal" : "ink", soft ? 1.6 : 2);
+    if (top === 2) FS(sp([[x - b/2*t,-H,1],[x,-H - b*.5],[x + b/2*t,-H,1]], true, 5), soft ? "linen" : "white", 0, soft ? "teal" : "ink", 1.6); if (top === 3) FS([[x - b/2*t,-H],[x + b/2*t,-H - 16],[x + b/2*t,-H]], soft ? "linen" : "gold", 0, soft ? "teal" : "ink", 1.6);
+    if (!SKETCH) for (let v = -H + 10; v < -8; v += 9) if (r.ok(soft ? .3 : .6)) { const q = b/2*t*.7; S_([[x - q*r.r(.3, 1),v],[x + q*r.r(-.2, 1),v]], soft ? "buff" : r.pick(["volt","glow","gold","laser","white"]), 1.7); }
+  });
+  if (!soft) for (let k = 0; k < 2 && T.length > 3; k++) { const a = T[r.i(0, 2)], b = T[r.i(2, T.length - 1)], y = -Math.min(a[1], b[1])*r.r(.4, .7); S_([[a[0],y],[b[0],y]], "ink", 4); S_([[a[0],y],[b[0],y]], "volt", 1.4); }
+}
+function massif(r, w, h, o = {}) {
+  const n = o.n || 8, N = Math.round(w/11), f = field(r()*1e9 | 0), soft = o.soft, pal = o.pal || r.pick([["teal","olive","buff"],["blue","teal","rose"],["green","buff","teal"],["olive","gold","blue"],["rose","buff","green"]]);
+  const rows = [];
+  for (let j = 0; j < n; j++) { const a = []; for (let i = 0; i <= N; i++) { const u = i/N - .5, b = Math.pow(Math.max(0, Math.cos(u*Math.PI)), .85), q = f(u*15 + 70, j*.8 + 3); const v = b*(.18 + .72*f(u*5.2 + 9, j*.45) + .42*(1 - Math.abs(2*q - 1))); a.push([u, v]); } const m = Math.max(...a.map(q => q[1])); rows.push(a.map(([u, v]) => [u, v/m])); }
+  if (SKETCH) { for (const j of [0, 2, 4]) S_(rows[j].map(([u, v]) => [u*w*(1 - j/n), -v*h*(1 - j/n)])); return; }
+  const ink = soft ? pal[0] : "ink", tree = soft ? "buff" : null, waterAt = !soft && r.ok(.4) ? r.i(1, 2) : -1;
+  rows.forEach((a, j) => {
+    const p = 1 - j/n, line = a.map(([u, v]) => [u*w*p + r.r(-1.5, 1.5), -v*h*p + j*1.6]), out = [...line, [w*p/2, 26], [-w*p/2, 26]];
+    const c = soft ? (j === 0 ? "buff" : "linen") : j % 2 ? "linen" : pal[(j/2) % 3 | 0];
+    F(out, c, j % 4 ? -1 : 1);
+    if (j < 3 && h > 150) clipTo(out, () => { const z = []; for (let x = -w/2 - 10, i = 0; x <= w/2 + 12; x += 13, i++) z.push([x, -h*(soft ? .78 : .7) + (i % 2 ? 11 : -9) + r.r(-5, 5)]); F([...z, [w/2 + 12,-h - 40],[-w/2 - 10,-h - 40]], "white", 1.2); if (!soft) S_(z, "blue", 1.5); });
+    for (let i = 1; i < N; i++) if (r.ok(soft ? .25 : .5)) {        // the strokes that give the rock its grain
+      const q = line[i], d = q[0] > 0 ? 1 : -1, l = r.r(8, 26)*(soft ? .8 : 1), s = r.r(.15, .7)*d;
+      if (q[1] < -14) S_([[q[0], q[1] + 4],[q[0] + l*s*.5, q[1] + 4 + l*.55],[q[0] + l*s, q[1] + 4 + l]], soft ? "buff" : c === "linen" ? pal[(j + 1) % 3] : "ink", 1.3);
+    }
+    S_(line, ink, soft ? 1.7 : j ? 1.8 : 2.4);
+    if (j === waterAt) { const q = line[Math.round(N*r.r(.38, .62))], l = h*.3; for (const d of [-4, 0, 4]) S_(sp([[q[0] + d,q[1] + 2],[q[0] + d + 2,q[1] + l*.5],[q[0] + d*1.6 - 1,q[1] + l]]), d ? "white" : "blue", 2.6); }
+    for (let i = 1; i < N; i++) { const q = line[i], up = -q[1]/h;
+      if (up > .03 && up < .62 && f(i*.33 + 200, j*.7) < (soft ? .42 : .5) && r.ok(.75)) tinyFir(q[0] + r.r(-4, 4), q[1] + 3, r.r(13, 27)*(1 - up*.4), tree || r.pick(["green","green","olive","teal"]), soft ? null : "ink"); }
+    if (!soft && j > 1 && j < n - 1 && r.ok(.36)) { const i = r.i(Math.round(N*.22), Math.round(N*.78)); for (let k = 0, c = r.i(1, 4); k < c; k++) { const q = line[Math.min(N, i + k*2)]; tinyHut(r, q[0], q[1] + 5, 1, k === 0 && r.ok(.5)); } }
+  });
+}
+const ridge = (r, w, h, c) => { const f = field(r()*1e9 | 0), p = []; for (let x = 0; x <= w; x += 16) p.push([x, -h*(.35 + .65*f(x*.011, 1))*Math.min(1, x/90, (w - x)/90)]); S_(p, c, 1.6); S_(p.map(q => [q[0] + 10, q[1]*.72]), c, 1.3); };
+function fir(r, h, c, c2) {
+  FS([[-4,2],[-3,-h*.25],[3,-h*.25],[4,2]], "brown", 1.5, "ink", 1.7);
+  for (let i = 0; i < 4; i++) { const y = -h*.14 - i*h*.19, w = h*(.27 - i*.052), hh = h*.31;
+    FS(sp([[-w,y,1],[-w*.5,y + 5],[-w*.35,y - 2,1],[0,y + 7],[w*.35,y - 2,1],[w*.5,y + 5],[w,y,1],[w*.3,y - hh*.5],[0,y - hh,1],[-w*.3,y - hh*.5]], true, 4), i % 2 ? c2 : c, 1.57, "ink", 1.9); }
+}
+/** Interlaced tree, the Bayeux kind. */
+function knot(r, h, c, c2) {
+  const strand = (ph, col) => { const p = []; for (let i = 0; i <= 5; i++) { const t = i/5; p.push([Math.sin(ph + t*7.5)*(6 + t*20), -t*h*.72]); } FS(limb(p, [15,13,11,9,8,6]), col, 1.5, "ink", 1.9); return p[5]; };
+  const ends = [strand(0, c), strand(2.1, c2), strand(4.2, c)];
+  ends.push([-h*.2,-h*.62],[h*.2,-h*.6]);
+  S_(sp([[0,-h*.42],[-h*.12,-h*.45],[-h*.2,-h*.62]]), "ink", 4); S_(sp([[0,-h*.4],[h*.13,-h*.43],[h*.2,-h*.6]]), "ink", 4);
+  ends.forEach((e, i) => { for (const a of [-.9, 0, .9]) inT(e[0], e[1], a + e[0]*.012, 1, 1, () => FS(sp([[0,2,1],[-7,-12],[0,-27,1],[7,-12]], true, 5), [ "green","olive","teal"][(i + (a ? 1 : 0)) % 3], 1.57, "ink", 1.6)); });
+}
+function groundStrip(x0, x1, seed) {
+  const y = x => GROUND + 5*Math.sin(x*.021 + seed) + 4*Math.sin(x*.047 + seed*2);
+  const a = [], b = [], c = [];
+  for (let x = x0; x <= x1; x += 10) { a.push([x, y(x)]); b.push([x, y(x) + 10 + 3*Math.sin(x*.06)]); c.push([x, y(x + 30) + 20]); }
+  F([...a, [x1, BOT], [x0, BOT]], "linen");
+  F([...a, ...b.slice().reverse()], "olive", 0); F([...b, ...c.slice().reverse()], "buff", 0);
+  S_(a, "ink", 2.4); S_(b, "green", 2.2); S_(c, "red", 2.2);
+}
+/** A rolling hillside that armies can stand on; yf gives its height. */
+function hillside(x0, x1, yf, c, c2) {
+  const a = [], b = [], d = []; for (let x = x0; x <= x1; x += 12) { a.push([x, yf(x)]); b.push([x, yf(x) + 9 + 3*Math.sin(x*.05)]); d.push([x, yf(x) + 18 + 3*Math.sin(x*.04 + 2)]); }
+  F([...a, [x1, GROUND + 10], [x0, GROUND + 10]], "linen"); F([...a, ...b.slice().reverse()], c); F([...b, ...d.slice().reverse()], c2); S_(a, "ink", 2); S_(b, c, 1.6); S_(d, c2 === "buff" ? "gold" : c2, 1.7);
+}
+function tower(x, w, h, c, c2, roof, y0 = 0) {
+  const y = y0 - h, n = Math.max(3, Math.round(w/16) | 1), s = w/n, top = [];
+  for (let i = 0; i < n; i++) { const u = x - w/2 + i*s, v = i % 2 ? y : y - 13; top.push([u, v], [u + s, v]); }
+  const p = [[x - w/2, y0], ...top, [x + w/2, y0]];
+  if (roof) FS([[x - w*.46, y - 4],[x, y - w*1.15],[x + w*.46, y - 4]], roof, 1.2);
+  F(p, c, 0);
+  clipTo(p, () => { for (let k = 0, v = y + 14; v < y0; v += 16, k++) { S_([[x - w/2, v],[x + w/2, v]], c2, 1.6); for (let u = x - w/2 + (k % 2 ? 9 : 18); u < x + w/2; u += 19) S_([[u, v],[u, v + 16]], c2, 1.3); } });
+  S_(p, "ink", 2.5);
+  if (h > 70) { const q = sp([[x - 6, y + 46, 1],[x - 6, y + 30],[x, y + 22],[x + 6, y + 30],[x + 6, y + 46, 1]], true, 5); FS(q, "navy", 0, "ink", 1.8); }
+}
+const flagAt = (x, y, h) => { S_([[x, y],[x, y - 54]], "teal", 2.8); FS([[x, y - 54],[x + 38, y - 54],[x + 38, y - 20],[x, y - 20]], h.c1, 0, "ink", 1.8); inT(x + 19, y - 37, 0, .55, .55, () => charge(h)); };
+/** A cabinet of servers the size of a tower: rows of drawers, lights, and a fan if there is room. */
+function rack(r, x, w, h, c, y0 = 0, fan = false) {
+  const p = [[x - w/2, y0],[x - w/2, y0 - h],[x + w/2, y0 - h],[x + w/2, y0]], y = y0 - h; FS(p, c, 0, "ink", 2.5);
+  const f = fan ? Math.min(w*.36, 24) : 0; let v = y + 10;
+  if (fan) { const cy = y + f + 9; FS(ell(x, cy, f, f, 24), "navy", 0, "ink", 2); for (let i = 0; i < 5; i++) { const a = i*1.257 + r.r(0, 1); S_(sp([[x, cy],[x + Math.cos(a)*f*.5, cy + Math.sin(a)*f*.5],[x + Math.cos(a + .5)*f*.85, cy + Math.sin(a + .5)*f*.85]]), "white", 3.4); } F(ell(x, cy, 3.4, 3.4, 10), "gold"); v = cy + f + 7; }
+  for (; v < y0 - 9; v += 13) { FS([[x - w/2 + 6, v],[x + w/2 - 6, v],[x + w/2 - 6, v + 8],[x - w/2 + 6, v + 8]], "dark", 0, "ink", 1.2); S_([[x - w/2 + 10, v + 4],[x + w*r.r(-.1, .12), v + 4]], r.pick(["teal","white","blue"]), 1.8); for (let u = x + w*.18; u < x + w/2 - 8; u += 6.5) F(ell(u, v + 4, 1.9, 1.9, 8), r.pick(["volt","glow","glow","laser"])); }
+}
+/** The fortified data centre. Every machine builds its own, always on somebody else's hill. */
+function castle(r, B, prize, crew = true) {
+  const k = B.keep, m = k.rock ? sp([[-256,6,1],[-232,-40],[-196,-52],[-186,-88],[-150,-92],[-138,-110,1],[140,-110,1],[160,-84],[196,-80],[208,-44],[240,-30],[256,6,1]], true, 4) : sp([[-250,6,1],[-205,-34],[-170,-84],[-120,-104],[0,-112],[125,-104],[176,-80],[206,-32],[252,6,1]], true);
+  F(m, k.rock ? "linen" : "buff", 0);
+  clipTo(m, () => { if (k.rock) { for (let i = 0; i < 46; i++) { const x = r.r(-230, 230), y = r.r(-104, -6), l = r.r(9, 24); S_([[x,y],[x + (x > 0 ? 5 : -5),y + l]], r.pick([k.m[0], k.m[1], "ink"]), 1.7); } for (let i = 0; i < 9; i++) tinyFir(r.r(-215, 215), r.r(-50, 0), r.r(18, 30), r.pick(["green","olive"]), "ink"); }
+    else k.m.forEach((c, i) => { const q = .84 - i*.25; FS(m.map(p => [p[0]*q, p[1]*q + 4]), c, i*.5); }); });
+  S_(m, "ink", 2.8);
+  if (crew) for (const x of [-78, 82]) inT(x,-146, 0, x < 0 ? -.8 : .8, .8, () => foot({ h: B, act: x < 0 ? "spear" : "horn", model: x < 0 ? 0 : 2 }));
+  inT(0,-104, 0, 1, 1, () => {
+    flagAt(-128,-k.h0, B); flagAt(128,-k.h1, B);
+    FS([[-120,0],[-120,-62],[120,-62],[120,0]], "white", 0, "ink", 2.4); for (let x = -110; x < 115; x += 13) S_([[x,-56],[x,-5]], x % 2 ? "teal" : "buff", 2.2); S_([[-120,-62],[120,-62]], "laser", 3);
+    for (const x of [-60, 60]) { FS([[x - 17,-62],[x + 17,-62],[x + 13,-78],[x - 13,-78]], "buff", 0, "ink", 1.8); S_(sp([[x,-80],[x - 7,-92],[x + 5,-102],[x - 3,-114]]), "white", 3.4); }        // the cooling
+    rack(r, -130, k.w0, k.h0, k.c1, 0, true); rack(r, 130, k.w1, k.h1, k.c1, 0, true); rack(r, 0, k.kw, k.kh, k.c3, 0, k.mid);
+    FS([[-17,0],[-17,-40],[17,-40],[17,0]], "navy", 0, "ink", 2.2); S_([[0,-38],[0,-1]], "ink", 1.6); FS(ell(0,-20,6.5,7.5,12), "gold", 0, "ink", 1.6); F(ell(0,-20,2.4), "ink");        // locked
+    inT(-6,-k.kh, 0, .8, .8, prize);
+  });
+  S_([[-252,2],[-140,-102]], "teal", 4); S_([[-238,6],[-126,-98]], "teal", 4);
+  for (let i = 0; i < 10; i++) { const t = (i + .5)/10; S_([[-252 + 112*t, 2 - 104*t],[-238 + 112*t, 6 - 104*t]], "ink", 2.4); }
+}
+function tent(h) { FS(sp([[-64,0,1],[-56,-44],[-24,-82],[24,-82],[56,-44],[64,0,1]], true), h.c1, 1.5, "ink", 2.4); for (const x of [-34, 34]) S_(sp([[x*1.2,0],[x*1.05,-44],[x*.3,-83]]), h.c2, 3); FS(sp([[-20,0,1],[-16,-40],[0,-58],[16,-40],[20,0,1]], true), "navy", 1.5, "ink", 1.8); S_([[-9,-26],[9,-26]], "volt", 2.6); flagAt(0,-84, h); }
+W.linen2 = "#dccb9f"; W.mail = W.linen; W.scaleR = W.rose; W.scaleT = W.teal; W.quilt = W.buff; W.dark = W.ink;
+/* The same cloth in two sets of thread: wool on linen, or fluorescent thread on dark cloth. */
+const WOOL = { ...W }, FLUO = { red:"#ff2f57", rose:"#ff5fae", gold:"#ffb300", buff:"#e8a2ff", olive:"#7be016", green:"#00c96b", teal:"#00c2c7", blue:"#2f7bff", navy:"#6a55ff", white:"#d8e6ff", linen:"#171029",
+  ink:"#f6e9ff", dark:"#0b0716", brown:"#b0447f", volt:"#e4ff1a", glow:"#19ffe0", laser:"#ff1fd0", screen:"#1240ff", linen2:"#6a4bd8", mail:"#171029", scaleR:"#ff5fae", scaleT:"#00c2c7", quilt:"#8b3dff" };
+let NEON = false;
+function threads(v) { NEON = v; Object.assign(W, v ? FLUO : WOOL); pats.clear(); linenPat = null; }
+function comet() {            // not an omen, only a satellite
+  for (const s of [-1, 1]) { FS([[s*22,-14],[s*82,-14],[s*82,14],[s*22,14]], "blue", 0, "ink", 2); for (const x of [37, 52, 67]) S_([[s*x,-14],[s*x,14]], "white", 1.6); S_([[s*22,0],[s*82,0]], "white", 1.6); }
+  FS([[-16,-20],[16,-20],[16,20],[-16,20]], "gold", 0, "ink", 2.3); FS(sp([[-15,24,1],[0,40],[15,24,1]], true, 5), "white", 0, "ink", 2); for (const q of [10, 20, 30]) S_(sp([[-q*.7,44 + q*.6],[0,44 + q],[q*.7,44 + q*.6]]), "glow", 2.6); F(ell(0,-6,5), "laser");
+}
+function saucer(r) {
+  FS(sp([[-46,-22,1],[-34,-56],[0,-68],[34,-56],[46,-22,1]], true), "white", 0, "ink", 2.4);
+  for (const x of [-18, 16]) { FS(sp([[x - 10,-24],[x - 14,-44],[x,-54],[x + 14,-44],[x + 10,-24]], true), "olive", 1.5, "ink", 1.8); for (const d of [-5, 5]) F(ell(x + d,-42,3.6,5.6,10), "ink"); S_([[x - 3,-31],[x + 3,-31]], "ink", 1.4); }
+  FS(sp([[-140,-2,1],[-70,-26],[0,-32],[70,-26],[140,-2,1],[70,18],[0,24],[-70,18]], true), "teal", 0, "ink", 2.8); S_(sp([[-134,-2],[-60,8],[0,11],[60,8],[134,-2]]), "gold", 3.4); for (let i = -3; i <= 3; i++) F(ell(i*34,-9 - (3 - Math.abs(i))*1.5,5,5,10), i % 2 ? "laser" : "volt");
+}
+/** The hand of the machine, at work. It has, naturally, six fingers. */
+function machineHand() {
+  const fin = (p, w) => FS(limb(p, w), "linen", 0, "ink", 2);
+  S_(sp([[166,30],[190,10],[226,24],[262,2],[300,22],[340,8]]), "red", 2.6);
+  for (let i = 3; i >= 0; i--) fin([[52,-22 + i],[96 + i*10,-44 - i*9],[132 + i*15,-26 - i*9],[140 + i*17,4 - i*7]], [20,17,14,9]);
+  S_([[104,74],[168,28]], "teal", 4.4);
+  fin([[26,18],[66,42],[104,44],[128,46]], [26,20,15,11]);
+  const palm = sp([[0,-24,1],[30,-34],[62,-32],[80,-8],[72,22],[46,36],[0,26,1]], true); F(palm, "linen"); S_(palm, "ink", 2.2, true);
+  fin([[56,-14],[96,-16],[126,10],[136,40]], [20,18,14,10]); S_([[129,31],[137,28]], "ink", 1.2);
+  S_(sp([[24,4],[40,8],[50,20]]), "rose", 1.7);
+  FS([[-150,-38],[-6,-31],[6,-34],[6,34],[-6,31],[-150,48]], "blue", .05); for (const x of [0,-12]) S_([[x,-31],[x,31]], "gold", 4);
+  for (let x = -135; x < -24; x += 22) { S_([[x,-18],[x + 8,-6],[x + 8,14]], "gold", 2.2); F(ell(x,-20,3), "gold"); F(ell(x + 8,16,3), "gold"); }
+}
+
+// ---------- lettering: a stroke alphabet, so that the needle can write ----------
+const c_ = p => sp(p, false, 6);
+const GL = {
+  A:[.66,[[0,1],[.33,0],[.66,1]],[[.12,.66],[.54,.66]],[[.18,0],[.48,0]]], B:[.5,[[0,0],[0,1]],c_([[0,0],[.34,.04],[.42,.24],[.3,.45],[0,.48]]),c_([[0,.48],[.4,.54],[.5,.76],[.36,.97],[0,1]])],
+  C:[.56,c_([[.56,.14],[.32,0],[.06,.22],[0,.5],[.06,.78],[.32,1],[.56,.86]])], D:[.6,[[0,0],[0,1]],c_([[0,0],[.38,.06],[.6,.5],[.38,.94],[0,1]])],
+  E:[.46,[[.46,0],[0,0],[0,1],[.46,1]],[[0,.48],[.36,.48]]], F:[.46,[[.46,0],[0,0],[0,1]],[[0,.48],[.36,.48]]],
+  G:[.6,c_([[.56,.14],[.32,0],[.06,.22],[0,.5],[.06,.78],[.32,1],[.58,.88]]),[[.34,.58],[.58,.58],[.58,.9]]], H:[.56,[[0,0],[0,1]],[[.56,0],[.56,1]],[[0,.5],[.56,.5]]],
+  I:[.02,[[.01,0],[.01,1]]], K:[.54,[[0,0],[0,1]],[[.5,0],[0,.55],[.54,1]]], L:[.44,[[0,0],[0,1],[.44,1]]], M:[.74,[[0,1],[.1,0],[.37,.72],[.64,0],[.74,1]]],
+  N:[.58,[[0,1],[0,0],[.58,1],[.58,0]]], O:[.64,c_([[.32,0],[.06,.2],[0,.5],[.06,.8],[.32,1],[.58,.8],[.64,.5],[.58,.2],[.32,0]])],
+  P:[.46,[[0,0],[0,1]],c_([[0,0],[.36,.04],[.46,.27],[.34,.5],[0,.55]])], Q:[.68,c_([[.32,0],[.06,.2],[0,.5],[.06,.8],[.32,1],[.58,.8],[.64,.5],[.58,.2],[.32,0]]),[[.38,.74],[.68,1.1]]],
+  R:[.52,[[0,0],[0,1]],c_([[0,0],[.36,.04],[.44,.25],[.32,.46],[0,.5]]),[[.2,.5],[.52,1]]], S:[.46,c_([[.44,.12],[.22,0],[.02,.18],[.1,.42],[.38,.58],[.46,.82],[.24,1],[0,.88]])],
+  T:[.56,[[0,0],[.56,0]],[[.28,0],[.28,1]]], V:[.62,[[0,0],[.31,1],[.62,0]]], X:[.56,[[0,0],[.56,1]],[[.56,0],[0,1]]], Y:[.56,[[0,0],[.28,.5],[.56,0]],[[.28,.5],[.28,1]]], Z:[.52,[[0,0],[.52,0],[0,1],[.52,1]]],
+  ":":[.04,[[.02,.28],[.03,.31]],[[.02,.72],[.03,.75]]], "+":[.5,[[.25,.2],[.25,.8]],[[0,.5],[.5,.5]]]
+};
+/** Large capitals: laid work inside an outline instead of a single line of stitches. */
+function capitals(t, x, y, s, col) {
+  [...t].forEach((c, i) => { const [gw, ...raw] = GL[c], k = col(i), w = s*.12;
+    const st = raw.flatMap(p => p.length > 5 ? [p] : p.slice(1).map((q, j) => [p[j], q]));   // straight letters, stroke by stroke
+    const ps = st.map(p => limb(p.length > 3 ? p.filter((_, j) => j % 2 === 0 || j === p.length - 1).map(q => [x + q[0]*s, y + q[1]*s]) : p.map(q => [x + q[0]*s, y + q[1]*s]), p.map(() => w)));
+    ps.forEach(p => S_(p, "ink", 3.4, true));
+    ps.forEach((p, j) => { const a = st[j][0], b = st[j][1]; F(p, k, Math.atan2(b[1]-a[1], b[0]-a[0])); });
+    x += (gw + .24)*s; });
+}
+const textW = (t, s) => { let w = 0; for (const c of t) w += c === " " ? s*.36 : (GL[c][0] + .24)*s; return w; };
+function text(t, x, y, s, cols, w = s*.115) {
+  let i = 0;
+  for (const c of t) { if (c === " ") { x += s*.36; i++; continue; }
+    const [gw, ...st] = GL[c], col = typeof cols === "function" ? cols(i) : cols[Math.floor(i/2) % cols.length];
+    for (const p of st) S_(p.map(q => [x + q[0]*s, y + q[1]*s]), col, w);
+    x += (gw + .24)*s; i++; }
+}
+
+// ---------- the war ----------
+/* The chronicle has no end. War n is planned from the seed, its number, the place where the
+   previous war stopped and the house that won it: winners always have a next enemy. */
+let wars = [];
+const kin = (a, b) => a === b || [["blue","navy"],["green","teal"],["navy","teal"]].some(p => p.includes(a) && p.includes(b));   // colours too close for two enemies
+function reach(x) {           // plan as many wars as it takes to get to x
+  while (!wars.length || wars[wars.length - 1].x1 < x) {
+    const p = wars[wars.length - 1];
+    wars.push(plan(seed, wars.length, p ? p.x1 : 0, p && p.win));
+  }
+}
+function itemsIn(a, b) {
+  reach(b + 900); const l = [];
+  for (const w of wars) {
+    if (w.x1 + 900 < a || w.x0 - 900 > b) { if (w.x1 + 9000 < a || w.x0 - 9000 > b) w.items = null; continue; }   // far away: forget, it can be planned again
+    if (!w.items) w.items = plan(seed, w.n, w.x0, w.from).items;
+    for (const it of w.items) if (it.x1 + 25 > a && it.x0 - 25 < b) l.push(it);
+  }
+  return l.sort((p, q) => p.z - q.z || p.n - q.n);
+}
+function plan(seed, n, X0, from) {
+  const r = RNG(hash(seed + "/war " + n)), items = []; let id = 0;
+  const add = (x0, x1, fn, z = 0) => { const k = hash(seed + "/" + n + "/" + id++); items.push({ x0, x1, fn, k, z, n: id }); };
+  const at = (x, y, s, dir, w, fn, z = 0) => add(x - w*s, x + w*s, r => inT(x, y, 0, dir*s, s, () => fn(r)), z);
+  const scaled = (s, fn) => q => { const t = TH; TH = t*s; try { fn(q); } finally { TH = t; } };   // resize the drawing, not the thread
+  const shuffle = l => { for (let i = l.length - 1; i > 0; i--) { const j = r.i(0, i); [l[i], l[j]] = [l[j], l[i]]; } return l; };
+
+  // a crew of people, a machine with opinions, one futile reason
+  const names = [["KIRA","Kira"],["VOLTA","Volta"],["ROCCO","Rocco"],["NIX","Nix"],["BRVNA","Bruna"],["TEX","Tex"],["SPINA","Spina"],["OTTO","Otto"],["ZORA","Zora"],["ARGO","Argo"],["MINA","Mina"],["RVBEN","Ruben"]].filter(q => !from || q[0] !== from.n[0]);
+  const lands = [["NOVO MEDIOLANO","Neo Milan"],["TAVRINIS INFERIS","Lower Turin"],["GENAVA SVBMERSA","Sunken Geneva"],["TVRICO SVPERNO","Upper Zurich"],["LACV NIGRO","the Black Lake"],["VALLE FRIGIDA","the Cold Valley"],["TVNNEL VETERE","the Old Tunnel"],["MONTE ALBO","White Mountain"],["STATIONE VLTIMA","Last Station"]].filter(q => !from || q[0] !== from.l[0]);
+  const minds = [["ORACVLVM","Oraculum"],["CLAVDIVS","Claudius"],["ALGORITHMVS","Algorithmus"],["MENS MAGNA","Mens Magna"],["CEREBRVM","Cerebrum"],["VIGIL","Vigil"],["SERVVS NONVS","Servus the Ninth"],["DEVS EX MACHINA","Deus ex Machina"],["ADIVTOR","Adiutor"],["PERFECTVS","Perfectus"]].filter(q => !from || q[0] !== from.n[0]);
+  const seats = [["NVBE ALTA","the High Cloud"],["VALLE SILICIS","Silicon Valley"],["MONTE DATORVM","Data Mountain"],["TVRRE VITREA","the Glass Tower"],["LACV SERVORVM","Server Lake"],["RETE PROFVNDA","the Deep Net"]].filter(q => !from || q[0] !== from.l[0]);
+  const take = l => l.splice(r.i(0, l.length - 1), 1)[0];
+  const fields = ["red","blue","green","gold","navy","teal"].filter(q => !from || !kin(q, from.c1)), marks = [0,1,2,3,4,5].filter(q => !from || q !== from.ch), beards = ["red","gold","brown","white"], capes = ["red","green","blue","rose"];
+  const house = ai => { const c1 = take(fields); for (let i = fields.length; i--;) if (kin(fields[i], c1)) fields.splice(i, 1);
+    return { ai, n: take(ai ? minds : names), l: take(ai ? seats : lands), c1, c2: c1 === "gold" ? "red" : r.pick(["gold","white","buff"]), ch: take(marks), beard: r.ok(.5) ? take(beards) : null, long: r.ok(.5), cape: take(capes), model: r.i(0, 3), race: r.pick([null,null,"elf","troll"]), hair: r.pick(["red","gold","brown","teal","rose"]), top: r.pick(["mohawk","helmet","goggles","crown"]),
+      keep: { rock: r.ok(.6), m: shuffle(["teal","red","gold","olive","blue"]).slice(0, 3), c1: r.pick(["teal","navy","blue"]), c2: "ink", c3: r.pick(["navy","teal"]), w0: r.r(38, 58), w1: r.r(38, 58), h0: r.r(84, 140), h1: r.r(84, 140), kw: r.r(62, 92), kh: r.r(112, 150), roof: null, roof2: null, mid: r.ok(.5) } }; };
+  let A = from && !from.ai ? from : house(0), B = from && from.ai ? from : house(1);
+  const cause = r.pick([["VNVM SIGNVM SECRETVM","a password",() => { FS([[-26,0],[-26,-28],[26,-28],[26,0]], "gold", 0, "ink", 2.4); S_(sp([[-15,-28],[-15,-46],[0,-56],[15,-46],[15,-28]]), "ink", 6); S_(sp([[-15,-28],[-15,-46],[0,-56],[15,-46],[15,-28]]), "teal", 3); for (const x of [-15,-5, 5, 15]) F(ell(x,-14,3,3,8), "ink"); }],
+    ["VNVM RETE","a wifi signal",() => { FS([[-30,0],[-30,-14],[30,-14],[30,0]], "white", 0, "ink", 2.2); for (const x of [-22, 22]) S_([[x,-14],[x,-44]], "ink", 3.4); for (const q of [10, 18, 26]) S_(sp([[-q*.7,-24 - q*.55],[0,-24 - q],[q*.7,-24 - q*.55]]), "glow", 3.4); for (const x of [-16,-6, 4]) F(ell(x,-7,2.4,2.4,8), "laser"); }],
+    ["VNAM RENOVATIONEM","an update",() => { FS([[-34,0],[-34,-46],[34,-46],[34,0]], "navy", 0, "ink", 2.4); FS([[-26,-12],[26,-12],[26,-22],[-26,-22]], "linen", 0, "ink", 1.6); F([[-25,-13],[20,-13],[20,-21],[-25,-21]], "glow"); text("XCIX", -19, -40, 11, () => "white"); }],
+    ["VNAM STATIONEM","a parking space",() => { S_([[0,0],[0,-26]], "ink", 4); FS([[-20,-24],[20,-24],[20,-64],[-20,-64]], "blue", 0, "ink", 2.4); text("P", -6, -56, 24, () => "white", 5); }],
+    ["VNVM FILVM","a charging cable",() => { S_(sp([[-34,-2],[-14,-12],[-26,-30],[2,-34],[14,-14],[32,-22]]), "ink", 7); S_(sp([[-34,-2],[-14,-12],[-26,-30],[2,-34],[14,-14],[32,-22]]), "white", 4); inT(34,-24, -.5, 1, 1, () => { FS([[-4,-8],[14,-8],[14,8],[-4,8]], "white", 0, "ink", 1.8); FS([[14,-5],[25,-5],[25,5],[14,5]], "gold", 0, "ink", 1.6); }); }],
+    ["VNAM FELEM","a cat",() => cat("gold","brown")],
+    ["VNAM PLACENTAM","a pineapple pizza",() => { FS(ell(0,-26,30,28,24), "gold", 0, "red", 4.5); for (const [x, y] of [[-12,-36],[8,-40],[14,-22],[-6,-16],[-18,-22],[2,-28]]) FS([[x - 5,y + 4],[x,y - 5],[x + 5,y + 4]], "volt", 0, "ink", 1.3); }]]);
+  const win = r.ok(.5) ? A : B, lose = win === A ? B : A;
+  const war = { n, x0: X0, from, A, B, cause: cause[1], win, at: [], items }, about = { S: "SIGNO SECRETO", RET: "RETI", REN: "RENOVATIONE", ST: "STATIONE", FI: "FILO", FE: "FELE", P: "PLACENTA" }[["SI","RET","REN","ST","FI","FE","P"].map((q, i) => cause[0].split(" ")[1].startsWith(q) ? ["S","RET","REN","ST","FI","FE","P"][i] : 0).find(Boolean)];
+
+  // ----- casting -----
+  const other = (l, c) => r.pick(l.filter(q => q !== c));
+  const mount = h => { const c = r.pick(HORSE), hat = r.pick(["helmet","helmet","helmet","mohawk","goggles","phones","cap"]); return h.ai ? { h, c: r.pick(["white","white","teal","buff"]), c2: r.pick(["teal","blue","buff"]), model: r.i(0, 3), metal: r.pick(["white","white","buff","teal"]) }
+    : { h, c, c2: other(HORSE, c), hose: r.pick(["navy","brown","green","blue"]), helm: r.pick(["gold","teal","buff","rose","red"]), hat, coat: r.pick(["quilt","brown","navy","scaleR","scaleT"]), cape: r.ok(.25) ? r.pick(["red","green","blue","gold"]) : null, surcoat: r.ok(.28), beard: r.ok(.25) ? r.pick(["red","gold","brown"]) : null, race: r.pick([null,null,null,"elf","troll"]), hair: r.pick(["red","gold","brown","teal","rose"]), long: r.ok(.4), aug: r.ok(.3) }; };
+  const lord = h => h.ai ? { ...mount(h), c: "white", c2: h.c1, model: h.model, metal: "white", hat: "crown", cape: h.cape, cloth: true } : { ...mount(h), c: "white", c2: h.c1, hat: h.top, helm: "red", race: h.race, hair: h.hair, long: h.long, coat: "navy", cape: h.cape, beard: h.beard, surcoat: true, cloth: true };
+  const guru = h => ({ ...mount(h), c: "buff", c2: "brown", hat: "mitre", coat: "white", cape: "white", beard: "white", surcoat: false, race: null, aug: true });
+  const ride = (x, h, dir, o, y = 0, s = 1.06) => { const k = { ...mount(h), near: dir < 0, ...o }; at(x, GROUND + 2 + y, s, dir, 200, () => knight(k), 5 + y*.01); };
+  const extra = (h, o) => { const m = mount(h); return h.ai ? { h, near: false, model: m.model, metal: m.metal, step: r.r(9, 16), ...o } : { h, hose: m.hose, helm: m.helm, hat: m.hat, hair: m.hair, long: m.long, race: m.race, beard: m.beard, aug: m.aug, coat: m.coat, step: r.r(9, 18), ...o }; };
+  const man = (x, h, dir, o, y = 0, s = 1.08) => { const k = { ...extra(h, o), near: dir < 0, ...o }; if (!h.ai && s === 1.08) s = k.race === "troll" ? 1.24 : k.race === "elf" ? 1.14 : r.ok(.15) ? .86 : 1.08; at(x, GROUND + 4 + y, s, dir, 125, () => foot(k), 5 + y*.01); };
+  const imp = (x, kind, dir, o, y = 0, s = 1) => { const f = { hare:["white","rose"], fox:["red","brown"], cat:["gold","brown"], dog:["brown","buff"], donkey:["buff","brown"], pig:["rose","red"], goat:["white","buff"] }[kind], h = o.h || A, k = { h, near: dir < 0, beast: kind, fur: f[0], fur2: f[1], tail: kind !== "hare", tunic: r.pick(["red","blue","green","gold","teal"]), hose: f[0], ...o }; at(x, GROUND + 4 + y, s, dir, 125, () => foot(k), 5 + y*.01); };
+  const title = (t, x, y = 102, s = 25) => { const w = textW(t, s); add(x - w/2 - 5, x + w/2 + 5, () => text(t, x - w/2, y, s, ["ink","ink","red","navy","navy","green"]), 9); };
+  const tree = (x, kind, y = 0) => { const h = r.r(120, 180); at(x, GROUND + 4 + y, 1, 1, 100, q => kind ? knot(q, h + 40, r.pick(["red","gold"]), "teal") : fir(q, h, "green", "olive"), 3); };
+  const sky = (x0, x1, y0, y1, n, dir) => { for (let i = 0; i < n; i++) { const x = r.r(x0, x1), y = r.r(y0, y1), a = r.r(-.3, .3), u = r(), c = r.pick(["laser","laser","glow","volt"]), dc = r.pick(["white","red","teal","gold"]), l = r.r(18, 46); u < .3 ? add(x - 60, x + 60, () => inT(x, y, a*.4, .95, .95, () => drone(dc)), 4) : add(x - 60, x + 60, () => inT(x, y, a, dir, 1, () => S_([[-l,0],[l,0]], c, 3)), 4); } };
+
+  // ----- landscape at the scale of shan-shui-inf: vast mountains, tiny everything else -----
+  const range = (x0, x1, hmin, hmax, o = {}) => {
+    if (!o.soft) add(x0, x1, q => inT(x0, 300, 0, 1, 1, () => ridge(q, x1 - x0, 110, "teal")), .5);
+    const l = []; for (let x = x0 + (o.pad ?? (o.soft ? 150 : 250)); x < x1 - (o.pad ?? (o.soft ? 100 : 230)); x += r.r(150, 290)) l.push(x);
+    for (const x of l) { const h = r.r(hmin, hmax), w = h*r.r(1.5, 2.3), y = o.y || 0, city = r.ok(o.soft ? .2 : .24), mill = !o.soft && !city && r.ok(.45), a = r.r(0, 2);
+      add(x - w/2 - 40, x + w/2 + 40, q => inT(x, GROUND - 4 + y, 0, 1, 1, () => { if (city) return arcology(q, w*.72, h*.95, o.soft); massif(q, w, h, { soft: o.soft }); if (mill) for (const [u, s] of [[-.31, 46],[-.2, 58],[.27, 50]]) turbine(u*w, -h*.12, s, a + u*7); }), (o.z ?? 1) + (1 - h/400)*.9); } };
+  const ms = (x, y, h, dir, kind, o) => { const k = { h, kind, ...o }; add(x - 70, x + 70, q => inT(x, y, 0, dir, 1, () => mini(k, q)), 4 + y/1000); };
+  const host = (x0, x1, yf, h, dir, o = {}) => {
+    const rows = o.rows || 4, dy = o.dy || 17, dx = o.dx || 25;
+    for (let k = 0; k < rows; k++) for (let x = x0 + (k % 2)*dx/2, i = 0, gap = r.i(9, 14); x < x1; x += dx*r.r(.8, 1.2)*(k === rows - 1 && o.horse ? 2 : 1), i++) {
+      if (yf(x) + k*dy > GROUND + 5 || (o.gaps && k > 1 && o.gaps.some(q => Math.abs(q - x) < 72))) continue;
+      if (i % gap === gap - 1) { ms(x, yf(x) + k*dy, h, dir, "banner"); continue; }
+      const front = k === rows - 1 && o.horse; ms(x, yf(x) + k*dy + r.r(-2, 2), h, dir, front ? (o.charge ? "lance" : "horse") : r.pick(o.kinds || ["spear","spear","spear","sword","charge"])); } };
+  const column = (x0, x1, yf, h, dir, dens = 1) => { let x = x0; while (x < x1) { const u = r(), kind = u < .34 ? "horse" : u < .8 ? "spear" : u < .86 ? "banner" : u < .9 ? "horn" : "peasant"; const step = kind === "horse" ? 46 : 21; ms(x + step/2, yf(x + step/2) + 3, h, dir, kind, kind === "peasant" ? { coat: "buff" } : {}); x += step*r.r(.9, 1.25)/dens; } };
+  const engine = (x, y, s, dir, fn, z, w = 140) => add(x - w*s, x + w*s, scaled(s, q => inT(x, y, 0, dir*s, s, () => fn(q))), z ?? 4 + y/1000);
+
+  const slope = (X, w, f) => x => { const t = Math.max(0, Math.min(1, (Math.min(x - X, X + w - x) + 10)/130)); return GROUND + 8 + (f(x) - GROUND - 8)*t*t*(3 - 2*t); };   // hills die away at both ends
+  const zones = [], S1 = {};
+  // ----- scenes: each is given its starting x and returns its width -----
+  /** A cable car across the valley, still on time. */
+  const cable = (x0, x1, y0, y1) => { const yy = x => y0 + (y1 - y0)*(x - x0)/(x1 - x0) + 46*Math.sin(Math.PI*(x - x0)/(x1 - x0)); for (let x = x0; x < x1; x += 200) { const e = Math.min(x1, x + 201); add(x - 5, e + 5, () => { const p = []; for (let u = x; u <= e; u += 20) p.push([u, yy(u)]); p.push([e, yy(e)]); S_(p, "ink", 1.7); }, 3.2); }
+    for (const [x, y] of [[x0, y0],[x1, y1]]) add(x - 30, x + 30, () => { for (const d of [-1, 1]) S_([[x + d*20, GROUND],[x + d*3, y - 8]], "teal", 3.4); for (let v = GROUND - 30, i = 0; v > y; v -= 34, i++) { const q = u => 20 - 17*(GROUND - u)/(GROUND - y); S_([[x - q(v), v],[x + q(v - 34), v - 34]], "teal", 2); } FS([[x - 18, y - 12],[x + 18, y - 12],[x + 14, y + 6],[x - 14, y + 6]], "red", 0, "ink", 2); }, .8);
+    for (let x = x0 + 130; x < x1 - 80; x += r.r(260, 340)) { const c = r.pick(["red","gold","blue"]); add(x - 34, x + 34, () => { S_([[x, yy(x)],[x, yy(x) + 16]], "ink", 2.2); inT(x, yy(x) + 16, 0, 1, 1, () => { FS([[-19,0],[19,0],[22,24],[-22,24]], c, 0, "ink", 1.9); for (const u of [-10, 2, 14]) FS([[u - 4,4],[u + 4,4],[u + 4,13],[u - 4,13]], "volt", 0, "ink", 1.1); }); }, 3.3); } };
+  S1.title = X => {
+    const big = "BAIEAVX", bw = textW(big, 128);
+    add(X + 60, X + 80 + bw, () => capitals(big, X + 70, 122, 128, i => i === 1 || i === 2 ? "laser" : "blue"));
+    title("HIC MACHINA SE IPSAM PINGIT", X + 70 + bw/2, 276, 27); title("ANNO DOMINI MMLXVI", X + 70 + bw/2, 312, 27);
+    add(X + 90, X + 640, () => inT(X + 220, 412, -.02, .74, .74, machineHand)); tree(X + 715, 1); return 790; };
+
+  S1.marchFar = X => { const w = 1650;
+    title("HIC " + A.n[0] + " DE " + A.l[0] + " TRANSIT ALPES", X + w/2, 98);
+    range(X - 10, X + w + 40, 230, 325); cable(X + 60, X + w - 330, 236, 190);
+    add(X + w - 260, X + w - 10, () => inT(X + w - 130, 196, -.24, .85, .85, comet), .6);
+    const p = r.r(0, 6), y1 = slope(X, w, x => GROUND - 62 - 26*Math.sin((x - X)*.0075 + p) - 9*Math.sin((x - X)*.021));
+    add(X - 20, X + w + 20, () => hillside(X - 20, X + w + 20, y1, "olive", "buff"), 4.2);
+    const y0 = x => GROUND + 1, m = X + w*.54;
+    column(X + 20, X + w - 20, y1, A, 1); column(X + 60, m, y0, A, 1); column(m + 300, X + w - 40, y0, A, 1);
+    engine(m + 80, GROUND + 4, .84, 1, () => elephant("red", A), 4.5); engine(m + 220, GROUND + 4, .78, 1, () => elephant("olive", A), 4.49);
+    return w; };
+
+  S1.marchClose = X => { const w = 1130; range(X - 60, X + w + 30, 200, 320, { soft: 1 });
+    title(A.n[0] + " DVX ET MAGVS ET AMICI", X + w/2); sky(X + 80, X + w - 80, 160, 200, 0, 1);
+    man(X + 70, A, 1, { act: "horn", tunic: "gold", hat: "jester" }); ride(X + 235, A, 1, { pose: "walk", act: "up", flag: 1 }); ride(X + 440, A, 1, { ...guru(A), pose: "amble", act: "point", bare: 1 }, 3); ride(X + 665, A, 1, { ...lord(A), pose: "walk", act: "up", flag: 1 });
+    man(X + 815, A, 1, { act: "hold", flag: 1, race: "troll" }, 4); engine(X + 905, GROUND + 8, .95, 1, () => robodog("gold","teal"), 5, 60); ride(X + 1030, A, 1, { pose: "amble", act: "horn", bare: 1 }, -2);
+    const dx = X + 560; add(dx - 50, dx + 50, () => inT(dx, 196, -.1, 1, 1, () => drone("red", 1)), 4); return w; };
+
+  S1.feast = X => { const w = 900, c = X + w/2 + 10; title("HIC HOMINES PLACENTAM EDVNT", c); title("ET MACHINA NON INTELLEGIT", c, 134, 22);
+    tree(X + 50, 1);
+    const seat = (dx, o) => at(c + dx, GROUND - 26, 1.04, dx < 0 ? 1 : -1, 100, () => foot({ h: A, act: "none", ...o }), 3);
+    seat(-215, { tunic: "olive", hat: "cap", helm: "red", act: "drink" }); seat(-110, { robe: "white", stole: "gold", hat: "mitre", beard: "white", act: "point" });
+    seat(6, { tunic: A.c1, hat: A.top, helm: "gold", race: A.race, beard: A.beard, cape: A.cape, hair: A.hair, act: "drink" }); seat(116, { tunic: "rose", long: 1, hair: "teal", race: "elf", act: "phone" }); seat(215, { tunic: "blue", race: "troll", hair: "brown", act: "drink", near: true });
+    add(c - 290, c + 290, q => { g.translate(c, GROUND - 12);
+      for (const x of [-240, 240]) FS([[x - 7,10],[x - 5,-60],[x + 5,-60],[x + 7,10]], "teal", 1.5); FS([[-278,-74],[278,-74],[266,-58],[-266,-58]], "gold", 0);
+      const d = [[-262,-58,1]]; for (let i = 0; i <= 12; i++) d.push([-262 + i*524/12, -18 + (i % 2 ? 10 : 0)]); d.push([262,-58,1]); FS(sp(d, true, 4), "white", 1.57); for (let x = -230; x < 240; x += 42) S_([[x,-54],[x - 2,-20]], "rose", 1.8); S_([[-262,-50],[262,-50]], "glow", 3);
+      for (const x of [-190,-60, 60, 180]) { FS(ell(x,-78,25,6,18), "gold", 0, "red", 2.6); for (const u of [-12, 0, 12]) F(ell(x + u,-79,3.4,2,8), u ? "red" : "volt"); }
+      FS([[106,-76],[110,-108],[146,-108],[142,-76]], "white", 0, "ink", 1.8); F(ell(126,-92,4), "laser"); }, 4);
+    imp(X + 110, "cat", 1, { act: "phone", tunic: "red" }, 6, .8); man(X + w - 60, B, -1, { act: "point", model: 1 }, 6); engine(c - 90, GROUND + 8, .8, 1, () => beast("wolf","brown","buff"), 6, 70); engine(c + 120, GROUND + 12, .8, -1, () => vacuum("red"), 6, 60); return w; };
+
+  S1.fleet = X => { const w = 1500; title("HIC " + A.n[0] + " NAVIGAT IN CYGNIS", X + w/2); range(X + 20, X + w - 20, 190, 265, { y: -62 });
+    const yl = slope(X, w, () => GROUND - 66); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, yl, "olive", "buff"), 2.9);
+    add(X - 10, X + w + 10, () => { const a = sp([[X + 34,BOT - 4],[X + 62,484],[X + 112,446],[X + 190,422]]); for (let x = X + 210; x <= X + w - 210; x += 20) a.push([x, 420 + 2*Math.sin(x*.05)]); a.push(...sp([[X + w - 190,422],[X + w - 112,446],[X + w - 62,484],[X + w - 34,BOT - 4]])); F(a, "teal", 0); clipTo(a, () => {
+      for (let y = 428, k = 0; y < BOT - 6; y += 13, k++) { const p = []; for (let x = X; x < X + w; x += 12) p.push([x, y + 3.6*Math.sin(x*.13 + k*1.7)]); S_(p, ["blue","white","navy"][k % 3], 2); } }); S_(a, "ink", 2.2); }, 4.35);
+    for (const [u, y, s] of [[.2, 440, .5], [.42, 446, .56], [.62, 438, .46], [.28, 480, .95], [.56, 484, 1.02]]) add(X + w*u - 180*s, X + w*u + 190*s, scaled(s < .9 ? .75 : 1, q => inT(X + w*u, y, q.r(-.04, .04), s, s, () => ship(A, q))), 4.4 + y/1000);
+    add(X + w - 370, X + w - 40, () => { g.translate(X + w - 200, 486);        // the old monster of the lake, now with a subscription
+      for (const [x, s] of [[-96,.8],[-40,1]]) { const p = sp([[x - 30*s,14,1],[x - 18*s,-32*s],[x,-46*s],[x + 18*s,-32*s],[x + 30*s,14,1],[x + 12*s,10],[x,-20*s],[x - 12*s,10]], true); FS(p, "green", 1.2, "ink", 2.4); }
+      FS(limb([[18,16],[22,-40],[34,-86],[12,-118],[-18,-112],[-46,-100]], [34,32,26,28,30,12]), "green", 1.3, "ink", 2.6); FS(limb([[8,-96],[-16,-92],[-38,-84]], [12,12,5]), "green", 0, "ink", 2); for (const x of [-34,-24,-14]) FS([[x,-100],[x + 6,-101],[x + 2,-92]], "white", 1.5, "ink", 1.1);
+      FS(ell(2,-120,9,8,12), "navy", 0, "ink", 1.7); FS(ell(0,-120,3.6), "laser", 0, "ink", 1); S_([[-6,-120],[-120,-108]], "laser", 3); S_([[20,-128],[30,-152]], "ink", 2); F(ell(31,-154,3), "glow"); }, 4.9);
+    sky(X + 300, X + w - 300, 160, 210, 4, 1); zones.push({ a: X, b: X + w, k: "fish" }); return w; };
+
+  S1.siegeFar = X => { const w = 1650, c = X + w/2; title("HIC HOMINES OBSIDENT ARCEM DATORVM", c, 92); range(X, X + w + 20, 170, 270); const yh = slope(X, w, x => GROUND - 52 - 62*Math.exp(-Math.pow((x - c)/330, 2)));
+    add(c - 330, c + 330, q => inT(c, GROUND - 4, 0, 1, 1, () => massif(q, 680, 190, { n: 5, pal: ["buff","olive","gold"] })), 3.6);
+    add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, yh, "olive", "buff"), 4.1);
+    add(c - 230, c + 250, scaled(.76, q => inT(c, GROUND - 96, 0, .76, .76, () => castle(q, B, () => flagAt(3,4,B), false))), 4.2);
+    for (let i = 0; i < 9; i++) ms(c - 92 + i*23, GROUND - 96 - 76 - 46, B, i < 5 ? -1 : 1, r.pick(["spear","bow"])), items[items.length - 1].z = 4.19;
+    for (const d of [-1, 1]) { const x0 = d < 0 ? X + 40 : c + 235, x1 = d < 0 ? c - 235 : X + w - 40; host(d < 0 ? c - 215 : c + 20, d < 0 ? c - 20 : c + 215, x => yh(x) + 46, A, -d, { rows: 4, dy: 18, dx: 34, kinds: ["spear","sword","bow","charge","dead"] });
+      host(x0, x1, yh, A, -d, { rows: 5, dy: 15, gaps: [c + d*430, c + d*640], kinds: ["spear","bow","spear","sword","charge"] });
+      engine(c + d*430, GROUND + 4, .92, -d, () => trebuchet("red"), 5); engine(c + d*640, GROUND + 6, .8, -d, () => trebuchet("gold"), 5);
+      sky(c + (d < 0 ? -430 : 200), c + (d < 0 ? -200 : 430), 165, 250, 5, d); }
+    zones.push({ a: X + 100, b: X + w - 100, k: "bow" }); return w; };
+
+  S1.siegeClose = X => { const w = 1060, K = X + 560; range(X - 40, X + w + 60, 190, 300, { soft: 1 });
+    title("HIC " + B.n[0] + " TENET ARCEM", K); title("PROPTER " + cause[0], K, 134, 22); at(K, GROUND + 2, 1, 1, 270, q => castle(q, B, cause[2]), 3);
+    man(X + 60, A, 1, { act: "bow", tunic: r.pick(["green","red"]), step: 15, hat: "hood", hood: "brown", beam: 60 }); man(X + 152, A, 1, { act: "bow", tunic: r.pick(["gold","blue"]), step: 15 }, 4); man(X + 246, A, 1, { act: "fork", tunic: "olive", race: "troll", step: 14 }, 8);
+    at(K - 197, 426, .8, 1, 100, () => foot({ h: A, act: "sword", helm: "teal", hat: "helmet", hose: "navy", step: 14 }), 6); at(K - 238, 468, .8, 1, 100, () => foot({ h: A, act: "axe", helm: "red", hat: "mohawk", coat: "quilt", hose: "brown", step: 14 }), 6.1);
+    sky(K - 260, K - 130, 170, 270, 5, 1); man(X + w - 130, B, -1, { robe: "white", act: "crosier", model: 1 }, 4); man(X + w - 50, B, -1, { act: "point" }); zones.push({ a: X, b: X + 420, k: "bow" }); return w; };
+
+  S1.beasts = X => { const w = 1320, c = X + w/2; title("HIC FELES PVGNANT CVM SCOPIS", c); title("ET BESTIAE RIDENT", c, 134, 22); tree(X + 60, 1);
+    const vac = (x, dir, col, o) => at(x, GROUND + 6, 1, dir, 130, () => { inT(0,0, 0, 2.2, 2.2, () => vacuum(col)); if (o) inT(-6,-42, 0, .84,.84, () => foot(o)); }, 5);
+    const C = { h: A, beast: "cat", fur2: "brown", tail: 1 };
+    imp(X + 160, "donkey", 1, { act: "horn", tunic: "red" }, 0, 1.05); imp(X + 270, "pig", 1, { act: "phone" }, 4, .95); imp(X + 375, "cat", 1, { act: "bow", tunic: "green", beam: 50 }, 0, 1.05); imp(X + 480, "cat", 1, { act: "spear", armed: 1, hat: "helmet", helm: "red", fur: "white", fur2: "gold", hose: "white" }, 5, 1.08); vac(X + 610, 1, "teal", { ...C, fur: "gold", hose: "gold", act: "sword", tunic: "red", armed: 1, hat: "crown" });
+    vac(X + 800, -1, "red", { h: B, act: "spear", near: true, model: 2 }); vac(X + 935, -1, "white"); vac(X + 1055, -1, "buff"); imp(X + 1165, "fox", -1, { h: B, act: "crosier", robe: "white", tunic: null, stole: "gold", hat: "mitre", human: 1 }, 0, 1.12); imp(X + 1260, "goat", -1, { h: B, act: "drink" }, 0, 1.02);
+    sky(X + 520, X + 880, 190, 240, 5, 1); zones.push({ a: X, b: X + w, k: "odd" }); return w; };
+
+  S1.armiesFar = X => { const w = 1900, c = X + w/2; title("HIC DVO EXERCITVS CONVENIVNT", c, 92); range(X, X + w + 20, 230, 330); const y = slope(X, w, x => GROUND - 66 - 36*Math.pow(Math.abs(x - c)/(w/2), 1.5));
+    add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    host(X + 30, c - 95, y, A, 1, { rows: 5, dy: 16, horse: 1, charge: 1 }); host(c + 95, X + w - 30, y, B, -1, { rows: 5, dy: 16, horse: 1, charge: 1 });
+    for (let i = 0; i < 26; i++) { const x = c + r.r(-105, 105), o = r.ok(.5); ms(x, y(x) + r.r(0, 66), o ? A : B, o ? 1 : -1, r.pick(["sword","sword","charge","dead","lance"])); }
+    for (let i = 0; i < 40; i++) { const t = r.r(-1, 1), x = c + t*430, yy = 246 + 80*t*t + r.r(-26, 16), l = r.r(8, 24), co = t < 0 ? "glow" : "laser"; add(x - 30, x + 30, () => S_([[x - l, yy],[x + l, yy + t*3]], co, 2.2), 4.05); }
+    for (let i = 0; i < 9; i++) { const x = c + r.r(-420, 420), yy = r.r(150, 225), s = r.r(.4, .62), co = r.pick([A.c1, B.c1]); add(x - 40, x + 40, scaled(.75, () => inT(x, yy, r.r(-.1, .1), s, s, () => drone(co))), 4.06); }
+    zones.push({ a: X + 300, b: X + w - 300, k: "dead" }); return w; };
+
+  S1.battle = X => { const w = 1900, mid = X + w/2; title("HIC PVGNANT CARO ET FERRVM", mid - 390); title("ET CECIDERVNT SIMVL", mid + 360); title("HOMINES ET SERVI", mid, 134, 22);
+    const yb = slope(X, w, x => GROUND - 62 - 8*Math.sin(x*.012)); range(X, X + w, 200, 290, { soft: 1 });
+    add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, yb, "green", "buff"), 3);
+    const acts = ["couch","throw","sword","sword","couch"];
+    for (let i = 0; i < 9; i++) { const x = X + 90 + i*(w - 180)/8 + r.r(-20, 20), h = x < mid + r.r(-260, 260) ? A : B, d = h === A ? 1 : -1, k = { ...mount(h), near: d < 0, pose: r.pick(["gallop","gallop","rear"]), act: r.pick(acts) }; add(x - 170, x + 170, () => inT(x, yb(x) + 8, 0, d*.78, .78, () => knight(k)), 3.5); }
+    let afoot = false;
+    for (let i = 0; i < 12; i++) { const x = X + 80 + i*(w - 160)/11 + r.r(-18, 18), h = r.ok(x < mid ? .78 : .22) ? A : B, d = h === A ? 1 : -1;
+      if (Math.abs(x - mid) < 100) continue;
+      if (i === 3 || i === 8 || afoot || r.ok(.6)) { afoot = false; ride(x, i === 3 ? A : i === 8 ? B : h, i === 3 ? 1 : i === 8 ? -1 : d, { ...(i === 3 ? lord(A) : i === 8 ? lord(B) : {}), pose: r.pick(["gallop","gallop","rear"]), act: i === 3 || i === 8 ? "sword" : r.pick(acts), flag: r.ok(.25) ? 1 : 0 }, r.r(-6, 12), 1); }
+      else { afoot = true; man(x - 34, A, 1, { act: r.pick(["spear","axe","sword"]) }, r.r(4, 14)); man(x + 40, B, -1, { act: r.pick(["spear","axe","sword"]) }, r.r(4, 14)); } }
+    { const m = mount(A), a = r.r(2.5, 2.9); add(mid - 180, mid + 190, () => inT(mid + 4, GROUND - 92, a, .9, .9, () => { g.translate(0, 90); horse({ ...m, pose: "gallop" }); }), 5); }
+    const fa = extra(A, { act: "up", step: 22, dead: 1 }), fb = extra(B, { act: "up", step: 22, dead: 1 });
+    for (const [dx, y, a, k] of [[-120,-196,-1.1,fa],[95,-224,1.9,fb]]) add(mid + dx - 130, mid + dx + 130, () => inT(mid + dx, GROUND + y + 70, a, .95, .95, () => { g.translate(0, 66); foot(k); }), 5.2);
+    for (let i = 0; i < 14; i++) { const x = X + r.r(60, w - 60), k = i % 4, a = r.r(-.5, .5), h = r.pick([A, B]), md = r.i(0, 3); add(x - 60, x + 60, () => inT(x, GROUND + 10, a, .8, .8, () => { if (k === 0) robotHead({ model: md, eye: false }); else if (k === 1) sword([0,0], 0); else if (k === 2) headgear("helmet", "gold"); else shield(h, 0, 0, 1.3, .8); }), 5.6); }
+    sky(X + 100, X + w - 100, 186, 232, 15, 1); zones.push({ a: X, b: X + w, k: "dead" }); return w; };
+
+  S1.dragon = X => { const w = 1230; title("HIC DRACO VENIT", X + 300); title("ET DEVORAT ELECTRICITATEM", X + 300, 134, 22); range(X - 30, X + w, 180, 280, { soft: 1 });
+    const c = r.pick(["green","teal","red"]), D = X + w - 330; add(D - 360, D + 300, () => inT(D, GROUND + 6, 0, -1.08, 1.08, () => { dragon(c, c === "red" ? "gold" : "olive", c === "red" ? "blue" : "red");
+      S_(sp([[-160,-122],[-196,-90],[-130,-46],[-64,-78],[4,-102],[62,-126],[96,-186],[86,-236],[118,-268]]), "glow", 4); for (const [x, y] of [[-40,-88],[0,-110],[40,-118],[74,-140]]) { FS(ell(x,y,7,7,12), "navy", 0, "ink", 1.7); F(ell(x,y,3.4), "volt"); } FS(ell(148,-289,9,8,14), "navy", 0, "ink", 2); F(ell(149,-289,4), "laser"); S_([[158,-291],[330,-310]], "laser", 3.4); for (const t of [[-58,-326],[-156,-284],[-214,-196]]) S_([[20,-128], t], "glow", 2.6); }), 4.5);
+    ride(X + 150, A, 1, { ...lord(A), pose: "gallop", act: "couch", flag: 1 }); ride(X + 395, B, 1, { pose: "rear", act: "flee" }, 4); man(X + 560, B, -1, { act: "point", back: 1 }, 10); man(X + 636, A, 1, { act: "spear" }, 12, .95);
+    at(D - 40, GROUND + 22, 1, 1, 90, () => { S_(sp([[-70,-4],[-30,-16],[10,-2],[60,-14]]), "ink", 5); for (const x of [-30, 0, 30]) FS([[x - 8,-14],[x + 8,-14],[x + 8,2],[x - 8,2]], "volt", 0, "ink", 1.8); }, 5.7); zones.push({ a: X + 500, b: X + w, k: "dead" }); return w; };
+
+  S1.giant = X => { const w = 1150, G = X + 640; title("HIC GIGAS DESCENDIT", G - 280); title("EX SERVIS FACTVS", G - 280, 134, 22); range(X - 20, X + w + 20, 190, 300, { y: 0 }); const y = slope(X, w, x => GROUND - 30); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    add(G - 300, G + 230, scaled(1.95, () => inT(G, GROUND + 14, 0, -1.95, 1.95, () => foot({ h: B, act: "club", model: B.model, metal: "buff", step: 17 }))), 4.45);
+    host(X + 30, G - 110, x => GROUND - 30, A, 1, { rows: 3, dy: 18, kinds: ["spear","charge","bow"] }); host(G + 130, X + w - 30, x => GROUND - 30, A, -1, { rows: 3, dy: 18, kinds: ["spear","charge","bow"] });
+    for (const [dx, yy] of [[-230, GROUND], [-190, GROUND + 10], [205, GROUND + 2], [250, GROUND + 10]]) add(G - 270, G + 270, () => S_(sp([[G + dx, yy - 22],[G + dx*.55, yy - 100],[G + (dx > 0 ? 22 : -22), GROUND - 190]]), "glow", 2.2), 4.55);
+    for (const [dx, yy, a] of [[-58,-120,.5],[40,-250,-.4],[-20,-200,.2]]) add(G + dx - 60, G + dx + 60, q => inT(G + dx, GROUND + yy, a, dx < 0 ? 1 : -1, 1, () => mini({ h: A, kind: "sword" }, q)), 4.6);
+    zones.push({ a: X, b: X + w, k: "dead" }); return w; };
+
+  S1.death = X => { const w = 1300; title("HIC MORS CAERVLEA VINCIT OMNES", X + w/2); title("NIHIL SERVATVM EST", X + w/2, 134, 22); range(X, X + w, 200, 300, { soft: 1 });
+    const sk = (x, o, y = 0) => at(x, GROUND + 4 + y, 1.1, -1, 120, () => skeleton({ h: B, flip: 1, ...o }), 5 + y*.01);
+    ride(X + 130, A, 1, { pose: "rear", act: "flee" }); man(X + 300, A, 1, { tunic: A.c1, hat: A.top, race: A.race, hair: A.hair, act: "up", beard: A.beard, cape: A.cape }); man(X + 390, A, 1, { robe: "white", stole: "gold", hat: "mitre", act: "crosier", beard: "white", race: null }, 5); man(X + 490, B, 1, { act: "up" }, 8);
+    sk(X + 590, { act: "spear" }, 6); sk(X + 690, { act: "scythe" }, 0); const m = { ...mount(A), c: "linen2", c2: "white", pose: "gallop" };
+    at(X + 870, GROUND + 2, 1.08, -1, 210, () => { horse(m); inT(-2,-62, 0, 1, 1, () => skeleton({ h: B, act: "scythe", ride: 1, hat: "crown", cape: "navy", flip: 1 })); }, 5); sk(X + 1040, { act: "horn" }, 8); sk(X + 1130, { act: "spear" }, 2); sk(X + 1225, { act: "scythe", cape: "red" }, 9); zones.push({ a: X, b: X + w, k: "dead" }); return w; };
+
+  /** The cloud falls. It had been announced as impossible. */
+  S1.avalanche = X => { const w = 1500, M = X + 760; title("HIC NVBES CECIDIT SVPER EOS", X + w/2, 92); range(X, M - 120, 200, 290); range(M + 220, X + w, 200, 290);
+    const y = slope(X, w, x => GROUND - 34 - 12*Math.sin((x - X)*.01)); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    add(M - 260, M + 340, () => inT(M + 40, 218, 0, 1, 1, () => { const p = sp([[-230,30,1],[-250,2],[-206,-24],[-170,-20],[-150,-62],[-84,-72],[-50,-50],[-10,-88],[70,-78],[92,-44],[140,-62],[196,-36],[200,-6],[236,4],[226,30,1]], true); FS(p, "white", 0, "blue", 3.4); S_(sp([[-140,-20],[-96,-42],[-50,-22]]), "blue", 2.4); S_(sp([[20,-34],[66,-50],[104,-24]]), "blue", 2.4); text("CDIV", -34, -26, 30, () => "red"); }), 4.3);
+    for (let i = 0; i < 46; i++) { const t = r(), x = M + 40 + r.r(-190, 190)*(.6 + t*.6), yy = 262 + t*230, s = r.r(9, 15) + t*7, a = r.r(-1, 1), c = r.pick(["teal","navy","white","blue"]); add(x - s*2, x + s*2, () => inT(x, yy, a, 1, 1, () => { FS([[-s,-s*.7],[s,-s*.7],[s,s*.7],[-s,s*.7]], c, 0, "ink", 1.9); for (const v of [-.3, .15]) { S_([[-s*.7,s*v],[s*.2,s*v]], "ink", 1.4); F(ell(s*.6,s*v,1.8,1.8,8), v < 0 ? "laser" : "glow"); } }), 4.5 + t*.05); }
+    for (let i = 0; i < 12; i++) { const x = M + r.r(-120, 220), d = r.r(-2.4, 2.4), yy = GROUND - r.r(0, 120), k = r.pick(["sword","spear","horse"]); add(x - 60, x + 60, q => inT(x, yy, d, 1, 1, () => mini({ h: lose, kind: k }, q)), 4.62); }
+    column(X + 40, M - 160, y, lose, 1, .9); column(X + 60, M - 170, x => GROUND + 2, lose, 1, .9); column(M + 300, X + w - 30, y, lose, 1, .8); column(M + 300, X + w - 30, x => GROUND + 2, lose, 1, .8); return w; };
+
+  S1.rout = X => { const w = 1330; title("ET FVGA VERTERVNT " + lose.n[0] + " ET SVI", X + w/2); range(X, X + w + 60, 190, 300, { soft: 1 });
+    ride(X + 120, win, 1, { pose: "gallop", act: "throw" }, 4); ride(X + 330, win, 1, { ...lord(win), pose: "gallop", act: "sword" }, -2); ride(X + 535, win, 1, { pose: "gallop", act: "couch", flag: 1 }, 6); man(X + 700, lose, 1, { act: "point", step: 24, back: 1 }, 10);
+    ride(X + 850, lose, 1, { pose: "gallop", act: "flee" }, 0); ride(X + 1050, lose, 1, { ...lord(lose), pose: "gallop", act: "flee" }, 5); engine(X + 1235, GROUND + 8, 1.1, 1, () => robodog("gold","teal"), 5, 60); sky(X + 560, X + 1150, 180, 240, 9, 1); zones.push({ a: X, b: X + 800, k: "dead" }); return w; };
+
+  S1.again = X => { const w = 900, t = r.pick(["ET ITERVM BELLVM","SYSTEMA RENOVATVR","ET NIHIL DIDICERVNT"]); title(t, X + w/2, 118, 34); title("PROPTER " + cause[0], X + w/2, 172, 24);
+    add(X + 240, X + 660, () => { FS([[X + 250,222],[X + 650,222],[X + 650,244],[X + 250,244]], "linen", 0, "ink", 2.4); F([[X + 254,226],[X + 602,226],[X + 602,240],[X + 254,240]], "glow"); }, 4);
+    add(X + 150, X + 640, () => inT(X + 290, 400, -.02, .78, .78, machineHand)); tree(X + 90, 1); engine(X + 660, GROUND + 4, 1.25, 1, cause[2], 4.4, 60); man(X + 800, B, -1, { act: "point", hat: "jester" }); return w; };
+
+  S1.peace = X => { const w = r.r(1200, 1700); title("HIC RETE NON EST", X + w/2, 92); title("ET OMNES LAETI SVNT", X + w/2, 126, 22); range(X, X + w, 230, 320); range(X + 200, X + w - 160, 120, 190);
+    const y = slope(X, w, x => GROUND - 40 - 20*Math.sin((x - X)*.009)); add(X - 10, X + w + 10, () => hillside(X - 10, X + w + 10, y, "olive", "buff"), 4.1);
+    for (let i = 0; i < 4; i++) { const x = X + 180 + i*(w - 340)/3 + r.r(-50, 50); add(x - 60, x + 90, q => { for (let k = 0; k < q.i(2, 4); k++) tinyHut(q, x + k*27, y(x + k*27) + 5, 1.25, !k && q.ok(.5)); }, 4.2); }
+    for (let i = 0; i < 10; i++) { const x = X + r.r(120, w - 120), u = r(), yy = Math.min(GROUND + 2, y(x) + r.r(22, 46)), d = r.pick([-1, 1]), c = r.pick(["white","brown","buff"]); if (u < .42) engine(x, yy, .46, d, () => beast("cow", c, "red"), null, 60); else if (u < .54) engine(x, yy, .5, d, () => cat("gold","brown"), null, 60); else if (u < .66) engine(x, yy, .5, d, () => robodog("white","teal"), null, 60); else ms(x, yy, r.pick([A, A, B]), d, r.pick(["peasant","horn"])); }
+    for (let i = 0; i < 12; i++) { const x = X + r.r(90, w - 90); add(x - 14, x + 14, () => tinyFir(x, y(x) + 5, r.r(26, 44), "green", "ink"), 4.15); } return w; };
+
+  S1.camp = X => { const w = 1250; title("HIC MILITES DORMIVNT", X + w/2); title("ET TELEPHONA EDVNT", X + w/2, 134, 22); range(X, X + w, 190, 290, { soft: 1 }); let x = X + 130;
+    for (let i = 0; i < 4; i++) { const h = i === 2 ? A : { ...A, c1: r.pick([A.c1, "buff", "rose"]) }; at(x, GROUND + 3, r.r(1.05, 1.35), 1, 100, () => tent(h), 3 + i*.01); x += r.r(250, 300); }
+    man(X + 265, A, 1, { act: "hold", flag: 1 }, 6);
+    at(X + 520, GROUND + 4, .95, 1, 130, () => { FS([[-30,0],[-30,-74],[30,-74],[30,0]], "red", 0, "ink", 2.4); FS([[-20,-64],[20,-64],[20,-42],[-20,-42]], "navy", 0, "ink", 1.8); F([[-17,-61],[-2,-61],[-2,-45],[-17,-45]], "volt"); F([[2,-61],[9,-61],[9,-45],[2,-45]], "volt"); F([[5,-14],[-9,-14],[1,-36],[1,-22],[10,-22],[-2,-4]], "gold"); for (const [a, b] of [[-96,-6],[-70,4],[78,6],[110,-4]]) { S_(sp([[a < 0 ? -30 : 30,-24],[a*.7,-4],[a,b]]), "ink", 2.4); FS([[a - 6,b - 16],[a + 6,b - 16],[a + 6,b + 4],[a - 6,b + 4]], "navy", 0, "ink", 1.6); F([[a - 4,b - 13],[a + 4,b - 13],[a + 4,b],[a - 4,b]], "glow"); } }, 4.8);
+    imp(X + 660, "pig", -1, { h: A, act: "phone" }, 4, .95); at(X + 820, GROUND - 4, 1.04, 1, 110, () => { g.rotate(Math.PI/2); g.translate(-12, 66); foot({ h: A, act: "none", near: true, dead: true, tunic: "green", hose: "navy", step: 7, beard: "red", hat: "phones" }); }, 5);
+    man(X + 985, A, -1, { act: "phone", tunic: "red", hat: "cap" }, 6); engine(X + 1120, GROUND + 5, .9, -1, () => cat("gold","brown"), 5, 70); return w; };
+
+  S1.parley = X => { const w = 1120, c = X + w/2; title("HIC DISPVTANT DE " + about, c); title("ET NEMO LEGIT CONDICIONES", c, 134, 22); range(X, X + w, 190, 300, { soft: 1 }); engine(c, GROUND + 4, 1.35, 1, cause[2], 5, 60);
+    const L = lord(A); man(c - 135, A, 1, { ...L, tunic: A.c1, act: "point", armed: 0 }); man(c + 135, B, -1, { model: B.model, metal: "white", hat: "crown", cape: B.cape, act: "point" });
+    at(c + 225, GROUND + 6, 1, 1, 130, () => { const p = [[-16,-150],[24,-150],[24,-20],[60,-8],[100,-8],[100,4],[50,6],[-16,-10]]; FS(p, "white", 0, "ink", 2.2); for (let y = -140; y < -20; y += 8) S_([[-9,y],[-9 + 22 + (y % 3)*4,y]], "ink", 1.3); S_([[-20,-152],[28,-152]], "gold", 6); }, 4.6);
+    man(X + 90, A, 1, { act: "hold", flag: 1 }, 4); man(X + 200, A, 1, { act: "phone", tunic: "olive" }, 8); man(X + 300, A, 1, { act: "spear" }, 2); man(X + w - 180, B, -1, { act: "spear" }, 4); man(X + w - 80, B, -1, { act: "hold", flag: 1 }, 2); return w; };
+
+  S1.alien = X => { const w = 1200, U = X + 660; title("HIC ALIENI VENIVNT", X + 270); title("VACCAM CAPIVNT ET ABEVNT", X + 270, 134, 22); range(X, X + w, 190, 280, { soft: 1 });
+    add(U - 190, U + 190, () => { FS([[U - 50,250],[U + 50,250],[U + 118,GROUND + 4],[U - 118,GROUND + 4]], "linen", 0, "volt", 2.6); for (const k of [-.7,-.35, 0, .35, .7]) S_([[U + k*50,256],[U + k*116,GROUND]], k ? "volt" : "glow", 1.8); }, 4);
+    add(U - 220, U + 220, q => inT(U, 214, -.05, 1.3, 1.3, () => saucer(q)), 5.2); engine(U + 4, 418, 1.5, 1, () => { g.rotate(-.35); beast("cow","white","red"); }, 5, 70);
+    man(X + 100, A, 1, { act: "phone" }, 4); man(X + 210, B, 1, { act: "phone", model: 1 }, 8); imp(X + 320, "goat", 1, { act: "phone" }, 2, .95); man(X + 430, A, 1, { act: "up" }, 6); engine(X + 860, GROUND + 6, 1.35, -1, () => beast("cow","brown","white"), 5, 70); man(X + 980, B, -1, { act: "point" }, 4); man(X + 1090, A, -1, { act: "phone", race: "troll" }, 4); zones.push({ a: X, b: X + w, k: "odd" }); return w; };
+
+  // ----- the order of events: always a war, never quite the same one -----
+  const epics = shuffle(["dragon","giant","death"]), calm = shuffle(["feast","fleet","beasts","peace","camp","parley"]);
+  const order = n ? ["again", ...r.pick([["marchFar","marchClose"],["marchClose","marchFar"],["marchFar"],["peace","marchClose"]])] : ["title","marchFar","marchClose"];
+  const some = k => { while (k-- > 0 && calm.length) { const q = calm.pop(); if (order[order.length - 1] !== q && !(q === "peace" && order.includes("peace"))) order.push(q); } };
+  some(r.i(1, 2)); order.push(...r.pick([["siegeFar","siegeClose"],["siegeFar","siegeClose"],["siegeClose"]])); some(r.i(0, 1)); if (r.ok(.5)) order.push(epics.pop());
+  some(1); order.push("armiesFar","battle"); if (r.ok(.7)) order.push(epics.pop()); if (r.ok(.35)) order.push("alien"); order.push(...r.pick([["avalanche","rout"],["rout"],["rout","avalanche"]])); if (r.ok(.5)) order.push(order.includes("peace") ? "camp" : "peace");
+  let X = X0; for (const s of order.filter((q, i) => order.indexOf(q) === i)) { war.at.push([s, X]); X += Math.round(S1[s](X)); }
+  const STOP = war.x1 = X;
+  war.guests = order.filter(e => ["dragon","giant","death","alien"].includes(e)).map(e => ({ dragon: "a dragon", giant: "a giant", death: "Death", alien: "two aliens" })[e]);
+
+  // ground and borders
+  for (let a = X0; a < STOP; a += 400) add(a - 10, Math.min(a + 410, STOP), () => groundStrip(a, Math.min(a + 402, STOP + 2), hash(seed) % 7), 4.3);
+  const zone = x => (zones.find(z => x >= z.a && x + 150 < z.b) || {}).k;
+  for (const top of [1, 0]) {
+    const y0 = top ? 10 : BOT, y1 = top ? TOP : 590, f = y1 - 10;
+    for (const y of [y0, y1]) for (let a = X0; a < STOP; a += 400) add(a, Math.min(a + 402, STOP), () => { const b = Math.min(a + 400, STOP); S_([[a, y],[b, y]], "ink", 3); S_([[a, y + (y === y0 ? 4 : -4)],[b, y + (y === y0 ? 4 : -4)]], y === y0 ? "gold" : "red", 2); }, 8);
+    let dir = 1, lastOdd = ""; const N = 2*Math.round((STOP - X0)/346), cut = i => X0 + (i + (i % N ? jit[i] : 0))*(STOP - X0)/N, jit = Array.from({ length: N }, () => r.r(-.09, .09));
+    for (let i = 0; i < N; i++) {
+      const b = cut(i), w = cut(i + 1) - b - 18, X = b, c = r.pick(HORSE), c2 = other(HORSE, c), fl = dir, z = zone(X), cx = X + w/2 + 20, put = fn => add(X, X + w + 34, q => inT(cx, f, 0, 1, 1, () => fn(q)), 7);
+      add(X - 10, X + 40, () => { const u = fl > 0 ? [[X, y1 - 6],[X + 22, y0 + 6]] : [[X + 22, y1 - 6],[X, y0 + 6]]; S_(u, c, 4); S_(u.map(p => [p[0] + 8, p[1]]), c2, 4); }, 7);
+      const u = r(), h = r.pick([A, B]);
+      if (!top && z === "dead" && u < .8) {                       // under the battle: the fallen
+        if (u < .58) { const k = { h, act: "none", near: true, dead: true, hose: r.pick(["red","gold","blue"]), helm: "gold", model: r.i(0, 3), coat: r.pick(["quilt","scaleR"]), hat: h.ai ? null : r.pick(["helmet","mohawk"]), step: 8 }; put(() => { inT(-46, -18, Math.PI/2, .66, .66, () => foot(k)); S_([[-6,-56],[8,-24]], "brown", 2.2); S_([[-10,-56],[-5,-51],[0,-58]], "red", 2); }); }
+        else if (u < .7) put(() => { shield(h, -26,-28, 1.3, .7); inT(12,-14, -.3, .8, .8, () => sword([0,0], 0)); }); else put(q => { inT(-20,0, 0, .95,.95, () => beast("wolf","brown","red")); inT(36,2, 0, -.8,.8, () => pigeon("navy","blue")); });
+      } else if (!top && z === "bow" && u < .85) put(() => { for (const x of [-38, 14]) inT(x,0, 0, .42,.42, () => foot({ h: A, act: "bow", tunic: x < 0 ? c : c2, hose: "buff", hat: x < 0 ? "hood" : null, hood: "brown", step: 15 })); });
+      else if (!top && z === "fish" && u < .7) put(() => { for (const x of [-30, 34]) inT(x, -2, 0, fl*.8,.8, () => { FS(sp([[-40,-44,1],[-28,-29],[0,-44],[30,-28,1],[0,-14],[-28,-24],[-40,-12,1],[-35,-28]], true), x < 0 ? c : c2, 0, "ink", 2); S_(ell(19,-31,2,2,8), "ink", 1.4, true); S_(sp([[8,-40],[4,-29],[8,-19]]), "white", 2); }); });
+      else if (u < (z === "odd" ? .95 : .5)) { const k = other(Object.keys(ODD), lastOdd); lastOdd = k; const s = k === "joust" || k === "duel" ? .82 : ODDW[k] ? .9 : .76; put(q => { g.scale(fl*s, s); ODD[k](q, h); }); if (!ODDW[k]) for (const m of [-1, 1]) add(X, X + w + 34, () => inT(cx + m*62, f + 2, 0, 1, 1, () => sprig("green", c2 === "brown" ? "red" : c2, .85)), 7); }
+      else { const k = r.pick(["cat","robodog","bird","drone","cat","robodog","wolf","cow"]), s = .9;          // a facing pair, around a plant
+        put(q => { for (const m of [-1, 1]) inT(m*44,0, 0, -m*s, s, () => creature(k, m < 0 ? c : c2, m < 0 ? c2 : c)); inT(0,2, 0, 1, 1, () => sprig("green", c2 === "brown" ? "red" : c2, .9)); }); }
+      dir = -dir;
+    }
+  }
+  return war;
+}
+
+// ---------- cloth ----------
+function linen() {
+  const t = tile(128, x => {
+    const r = RNG(7), up = NEON ? "120,100,190" : "255,248,225", dn = NEON ? "4,2,12" : "120,88,45"; x.fillStyle = W.linen; x.fillRect(0, 0, 128, 128);
+    for (let i = 0; i < 128; i += 1.6) {
+      x.fillStyle = `rgba(${r.ok(.5) ? up : dn},${r.r(.03, .17)})`; x.fillRect(0, i, 128, 1.1);
+      x.fillStyle = `rgba(${r.ok(.5) ? up : dn},${r.r(.03, .17)})`; x.fillRect(i, 0, 1.1, 128);
+    }
+    for (let i = 0; i < 70; i++) { x.fillStyle = `rgba(${NEON ? "130,110,210" : "110,80,40"},${r.r(.08, .2)})`; const l = r.r(5, 26); r.ok(.5) ? x.fillRect(r.r(0, 128 - l), r.r(0, 127), l, 1) : x.fillRect(r.r(0, 127), r.r(0, 128 - l), 1, l); }
+  });
+  linenPat = g.createPattern(t.c, "repeat"); linenPat.setTransform(new DOMMatrix().scale(t.k));
+}
+/** Embroider the stretch [x0, x0+w]. A job can be worked on a few milliseconds at a time. */
+function paint(x0, w) { const j = begin(x0, w); work(j, Infinity); return j.c; }
+function begin(x0, w, sketch = false) {
+  const c = document.createElement("canvas"); c.width = Math.ceil(w*S); c.height = Math.round(H*S);
+  g = c.getContext("2d"); g.scale(S, S); g.translate(-x0, 0);
+  if (!linenPat) linen();
+  g.fillStyle = linenPat; g.fillRect(x0, 0, w + 1, H);
+  if (!NEON) for (let i = Math.floor(x0/300) - 2; i <= (x0 + w)/300 + 2; i++) {   // age
+    const r = RNG(hash("age" + i)), x = i*300 + r.r(0, 300), y = r.r(0, H), q = r.r(90, 300), a = r.r(.04, .13);
+    const d = g.createRadialGradient(x, y, 0, x, y, q); d.addColorStop(0, `rgba(125,85,35,${a})`); d.addColorStop(.8, `rgba(125,85,35,${a*.6})`); d.addColorStop(1, "rgba(125,85,35,0)");
+    g.fillStyle = d; g.fillRect(x0, 0, w + 1, H);
+  }
+  return { c, g, x0, w, sketch, i: 0, list: itemsIn(x0, x0 + w), done: false };
+}
+function work(j, ms) {
+  const { x0, w } = j, end = performance.now() + ms; g = j.g; if (!linenPat) linen(); SKETCH = j.sketch;
+  while (j.i < j.list.length) { const it = j.list[j.i++]; R = RNG(it.k); g.save(); it.fn(RNG(it.k ^ 99)); g.restore(); if (performance.now() > end) { SKETCH = false; return; } }
+  SKETCH = false; j.done = true; j.list = null;
+  const e = g.createLinearGradient(0, 0, 0, H); e.addColorStop(0, "rgba(70,45,20,.3)"); e.addColorStop(.02, "rgba(70,45,20,0)"); e.addColorStop(.98, "rgba(70,45,20,0)"); e.addColorStop(1, "rgba(70,45,20,.35)");
+  g.fillStyle = e; g.fillRect(x0, 0, w + 1, H);
+}
+
+// ---------- viewing ----------
+const cv = document.getElementById("cloth"), out = cv.getContext("2d"), $ = id => document.getElementById(id);
+/* Two layers: the drawing on the linen, and the wool. front is how far the needle has got;
+   each row of thread runs ahead, then waits for the others, so the edge is never straight. */
+let cam = 0, vel = 0, auto = false, wool_ = new Map(), drawn = new Map(), seed, last = 0, hold = null, front = 0, clock = 0, told = null;
+const CALM = matchMedia("(prefers-reduced-motion: reduce)").matches, ROW = 5, RUN = 120;
+const viewW = () => cv.width/S, clamp = () => { if (cam <= 0) { vel = Math.max(0, vel); cam = 0; } };
+const lag = Array.from({ length: Math.ceil(H/ROW) }, (_, i) => { const r = RNG(i*7 + 3); return (r() + .35*Math.sin(i*.35)) * RUN; });
+const rowAt = i => { const u = (front + lag[i])/RUN, k = Math.floor(u); return (k + Math.min(1, (u - k)*2.6))*RUN - lag[i]; };
+function wipe() { for (const m of [wool_, drawn]) { for (const j of m.values()) j.c.width = 0; m.clear(); } }
+function size() {
+  const d = Math.min(2, devicePixelRatio || 1), mid = cam + (cv.width ? viewW()/2 : 0);
+  const was = cv.width; cv.width = Math.round(cv.clientWidth*d); cv.height = Math.round(cv.clientHeight*d);
+  const s = cv.height/H;
+  if (Math.abs(s - S) > 1e-4) { S = s; pats.clear(); linenPat = null; wipe(); }
+  if (was && cam > 0) cam = mid - viewW()/2;
+  clamp();
+}
+const piece = (m, i) => { if (!m.has(i)) m.set(i, begin(i*CHUNK, CHUNK, m === drawn)); return m.get(i); };
+const behind = i => (i + 1)*CHUNK <= front - RUN*1.6, ahead = i => i*CHUNK >= front + RUN*1.6;
+function draw() {
+  const a = Math.floor(cam/CHUNK), b = Math.floor((cam + viewW())/CHUNK);
+  for (let i = a; i <= b; i++) {
+    const X = Math.round((i*CHUNK - cam)*S);
+    if (!behind(i)) out.drawImage(piece(drawn, i).c, X, 0);
+    if (behind(i)) { const j = piece(wool_, i); out.drawImage(j.c, X, 0); }
+    else if (!ahead(i) && wool_.has(i)) {
+      const c = wool_.get(i).c;
+      for (let k = 0; k < lag.length; k++) { const e = rowAt(k) - i*CHUNK, w = e >= CHUNK ? c.width : Math.round(e*S), y = Math.round(k*ROW*S), h = Math.round((k + 1)*ROW*S) - y; if (w > 1) out.drawImage(c, 0, y, Math.min(w, c.width), Math.min(h, c.height - y), X, y, Math.min(w, c.width), Math.min(h, c.height - y)); }
+    }
+  }
+  needle();
+  for (const m of [wool_, drawn]) for (const [i, j] of m) if (i < a - 3 || i > b + 4) { j.c.width = 0; m.delete(i); }
+}
+function needle() {
+  if (front < cam - 50 || front > cam + viewW() + 50) return;
+  const y = 300 + 215*Math.sin(clock*.0011) + 30*Math.sin(clock*.0047), k = Math.max(0, Math.min(lag.length - 1, Math.round(y/ROW))), x = rowAt(k), dip = 5*Math.sin(clock*.012);
+  const P = (u, v) => [(u - cam)*S, v*S], line = (p, c, w) => { out.strokeStyle = c; out.lineWidth = w*S; out.lineCap = "round"; out.beginPath(); p.forEach((q, i) => i ? out.lineTo(...P(...q)) : out.moveTo(...P(...q))); out.stroke(); };
+  const eye = [x + 24, y - 12 + dip];
+  line(sp([[x - 3, y],[x + 12, y - 34 + dip],[x + 40, y - 30 + dip],eye]), W.red, 2.2);
+  line([[eye[0] + 3, eye[1] + 4],[eye[0] + 49, eye[1] - 20]], "rgba(40,25,10,.3)", 4); line([eye, [eye[0] + 46, eye[1] - 24]], NEON ? "#8a93c8" : "#59666b", 4.4); line([[eye[0] + 1, eye[1] - 1],[eye[0] + 44, eye[1] - 24]], "#cfd8d6", 1.8);
+}
+/** Spend a few milliseconds on whatever is needed first. */
+function prepare(ms) {
+  const a = Math.floor(cam/CHUNK), b = Math.floor((cam + viewW())/CHUNK), f = Math.max(0, Math.floor((front - RUN*1.6)/CHUNK)), q = [], end = performance.now() + ms;
+  for (let i = a; i <= b; i++) q.push([behind(i) ? wool_ : drawn, i]);
+  for (let i = Math.max(a, f); i <= Math.min(b + 1, f + 3); i++) q.push([wool_, i]);
+  for (const i of [b + 1, b + 2, a - 1, a - 2]) if (i >= 0) q.push([behind(i) ? wool_ : drawn, i]);
+  for (const [m, i] of q) { const j = piece(m, i); if (j.done) continue; work(j, Math.max(1, end - performance.now())); if (performance.now() > end) return; }
+}
+function advance(dt) {        // the needle stops where the wool is not ready
+  const gap = cam + viewW()*(auto ? .62 : 1) + (auto ? 0 : RUN*1.7) - front;
+  if (front < cam - RUN) front = cam - RUN;
+  if (!auto && gap <= 0) return;
+  let v = .055 + Math.max(0, gap)*(auto ? .00035 : .0011), to = front + v*dt, i = Math.max(0, Math.floor((front - RUN*1.6)/CHUNK));
+  while (i*CHUNK < to + RUN*1.6) { const j = wool_.get(i); if (!(j && j.done) && !(i*CHUNK > cam + viewW() + CHUNK) && (i + 1)*CHUNK > cam) { to = Math.min(to, i*CHUNK - RUN*1.6); break; } i++; }
+  if (to > front) { front = to; clock += dt; }
+}
+function tick(dt) {
+  if (CALM) front = Infinity; else if (!hold || !auto) advance(dt);
+  if (auto && !hold) { const d = (CALM ? cam + dt : front - viewW()*.62) - cam; if (d > 0) cam += Math.min(d, dt*(.06 + d*.002)); }
+  if (!hold && Math.abs(vel) > .01) { cam += vel*dt; vel *= Math.pow(.995, dt); }
+  clamp(); prepare(8); draw(); tell();
+}
+function frame(t) { const dt = Math.min(50, t - last); last = t; tick(dt); requestAnimationFrame(frame); }
+const roman = n => { let o = ""; for (const [v, c] of [[1000,"M"],[900,"CM"],[500,"D"],[400,"CD"],[100,"C"],[90,"XC"],[50,"L"],[40,"XL"],[10,"X"],[9,"IX"],[5,"V"],[4,"IV"],[1,"I"]]) while (n >= v) { o += c; n -= v; } return o; };
+function tell() {             // the war in the middle of the view
+  const x = cam + viewW()*.5; reach(x + 1); const w = wars.find(q => x < q.x1); if (w === told) return; told = w;
+  const who = h => h.n[1] + " of " + h.l[1], t = `War ${roman(w.n + 1)}. ${who(w.A)} against ${who(w.B)}, over ${w.cause}. ${w.win.n[1]} wins.` + (w.guests.length ? ` Also present: ${w.guests.join(", ").replace(/, ([^,]+)$/, " and $1")}.` : "");
+  $("war").textContent = t; cv.setAttribute("aria-label", "Endless procedural embroidery of the war between people and machines, in the manner of the Bayeux Tapestry. " + t);
+}
+function setNeon(v) {          // change every thread, keep the work done so far
+  threads(v); wipe(); $("neon").setAttribute("aria-pressed", v);
+  try { history.replaceState(null, "", "?seed=" + encodeURIComponent(seed) + (v ? "&neon=1" : "")); } catch (e) {}
+}
+function setAuto(v) { auto = v; $("auto").setAttribute("aria-pressed", v); }
+function weave(s, x = 0) {
+  seed = String(s).trim() || "2066"; $("seed").value = seed; wars = []; told = null; wipe(); cam = x; front = x ? x : -RUN; vel = 0; clamp();
+  try { history.replaceState(null, "", "?seed=" + encodeURIComponent(seed) + (NEON ? "&neon=1" : "")); } catch (e) {}
+}
+// ---------- music ----------
+/* "Ecco la primavera", a ballata for two voices by Francesco Landini (c. 1325-1397). The notes are
+   his; the synthesizers are made here, and change with the scene in view.
+   Letters are pitches (C-B below middle C, c-b above), figures are lengths in quavers, t is a triplet. */
+const BALLATA = {
+  ripresa: ["a3 g1 f#2|g2 f1 e1 f1 d1|e2 e2 f1 e1|d2 c1 c2 B1|A2 A2 r2|d2 c1 d1 c1 d1|e2 f1 g2 f1|e2 e2 r2|a4 f2|g2 ft et dt e2|d2 d2 r2",
+            "d3 d1 d2|c4 d2|A2 A2 F2|G2 A1 F2 G1|A2 A2 r2|d2 c2 B2|A2 A1 c2 d1|e2 e2 r2|d4 d2|c2 A1 B1 c#2|d2 d2 r2"],
+  piede: ["d3 e1 f2|g2 a1 g2 f#1|a2 a1 g2 a1|f4 r2|a2 f2 g2|a1 g1 ft et dt e2|d2 d2 r2",
+          "d3 A1 A2|G2 c2 B2|d2 e2 d2|f4 r2|d2 d2 c2|A2 B2 c#2|d2 d2 r2"],
+  pause: ["r6|r6", "r6|r6"] };
+// Pythagorean tuning, the one of Landini's time, counted from D
+const PITCH = { c: 8/9, "c#": 243/256, d: 1, e: 9/8, f: 32/27, "f#": 81/64, g: 4/3, a: 3/2, b: 27/16 }, D4 = 293.33;
+const VOICES = Object.fromEntries(Object.entries(BALLATA).map(([k, v]) => [k, v.map(s => s.split("|").map(b => { let u = 0;
+  return b.split(" ").map(q => { const p = q.slice(0, -1), d = q.slice(-1) === "t" ? 2/3 : +q.slice(-1), o = { u, d, f: p === "r" ? 0 : D4*PITCH[p.toLowerCase()]*(p[0] < "a" ? .5 : 1) }; u += d; return o; }); }))]));
+/* Who plays what: up is the upper voice, low the tenor (instrument, octave, loudness); beat is a bar of
+   six quavers: D and d drums, j jingles, B a bell. */
+const SCORING = {
+  title:     { bpm: 104, up: [["pad",0,1]], low: [["pad",0,.7]], drone: .5, beat: "" },
+  march:     { bpm: 122, up: [["lead",1,1],["saw",0,.6]], low: [["saw",0,.8],["bell",0,.6]], drone: .7, beat: "D..d.d" },
+  siege:     { bpm: 126, up: [["acid",0,.8]], low: [["chip",0,.8],["saw",-1,.6]], drone: .8, beat: "D.dd.d" },
+  battle:    { bpm: 144, up: [["acid",0,1],["lead",1,.8]], low: [["acid",0,.7],["chip",-1,.8]], drone: 1, beat: "D.dDdd" },
+  rout:      { bpm: 158, up: [["lead",1,1],["bell",1,.8]], low: [["bell",0,1]], drone: 0, beat: "djdjdj" },
+  avalanche: { bpm: 132, up: [["saw",0,1]], low: [["chip",-1,1],["saw",-1,.8]], drone: .9, beat: "DdDdDd" },
+  feast:     { bpm: 134, up: [["lead",1,.9],["bell",1,.8]], low: [["bell",0,1],["saw",0,.5]], drone: .4, beat: "djjdjj" },
+  fleet:     { bpm: 100, up: [["lead",0,1]], low: [["bell",0,1]], drone: .5, beat: "" },
+  beasts:    { bpm: 138, up: [["chip",0,1],["lead",2,.35]], low: [["chip",-1,1]], drone: 0, beat: "d.jd.j" },
+  peace:     { bpm: 96,  up: [["lead",1,.8]], low: [["bell",0,1]], drone: .35, beat: "" },
+  camp:      { bpm: 84,  up: [["bell",0,1]], low: [["bell",0,.8]], drone: .25, beat: "" },
+  parley:    { bpm: 112, up: [["chip",0,1]], low: [["saw",0,.9]], drone: .3, beat: "d....." },
+  again:     { bpm: 108, up: [["pad",0,1]], low: [["saw",0,.8]], drone: .5, beat: "D....." },
+  dragon:    { bpm: 116, up: [["saw",-1,1],["chip",0,.7]], low: [["acid",-1,.8]], drone: 1, beat: "D..D.d" },
+  giant:     { bpm: 92,  up: [["chip",-1,1]], low: [["saw",-1,1]], drone: .9, beat: "D..D.." },
+  death:     { bpm: 66,  up: [["saw",0,.7]], low: [["pad",-1,.9]], drone: .9, beat: "B....." },
+  alien:     { bpm: 88,  up: [["lead",1,1]], low: [["pad",0,1]], drone: .5, beat: "j..j.." } };
+const scoring = s => SCORING[s] || SCORING[(s.match(/^(march|siege)/) || ["march"])[0]] || SCORING.march;
+function ensemble(ctx) {      // the synthesizers: detuned saws, a resonant filter, two operators of FM and an echo
+  const master = ctx.createGain(), room = ctx.createConvolver(), wet = ctx.createGain(), press = ctx.createDynamicsCompressor(), sr = ctx.sampleRate;
+  const noise = ctx.createBuffer(1, sr, sr), nd = noise.getChannelData(0), rn = RNG(5); for (let i = 0; i < sr; i++) nd[i] = rn()*2 - 1;
+  const hall = ctx.createBuffer(2, sr*2.8 | 0, sr); for (let c = 0; c < 2; c++) { const d = hall.getChannelData(c); let y = 0; for (let i = 0; i < d.length; i++) { const t = i/sr; y += (rn()*2 - 1 - y)*(.6 - .16*t); d[i] = y*Math.exp(-t*2.3); } }   // a large empty server room
+  room.buffer = hall; wet.gain.value = .22; press.threshold.value = -16; press.ratio.value = 4;
+  const dry = ctx.createGain(); dry.connect(press); dry.connect(room); room.connect(wet).connect(press); press.connect(master); master.connect(ctx.destination);
+  const echo = ctx.createGain(); let from = echo; for (const p of [-.7, .7]) { const d = ctx.createDelay(1), k = ctx.createGain(), n = ctx.createStereoPanner(), f = ctx.createBiquadFilter(); d.delayTime.value = .29; k.gain.value = .36; n.pan.value = p; f.frequency.value = 2600; from.connect(d).connect(f).connect(k); k.connect(n).connect(dry); from = k; }
+  const hiss = (t, d, type, fq, q, v) => { const n = ctx.createBufferSource(), f = ctx.createBiquadFilter(), a = ctx.createGain(); n.buffer = noise; n.loop = true; f.type = type; f.frequency.value = fq; f.Q.value = q; a.gain.setValueAtTime(v, t); a.gain.exponentialRampToValueAtTime(1e-4, t + d); n.connect(f).connect(a).connect(dry); n.start(t, (t*7.3) % .9); n.stop(t + d); };
+  const ping = (t, f0, f1, d, v) => { const o = ctx.createOscillator(), a = ctx.createGain(); o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d*.35); a.gain.setValueAtTime(1e-4, t); a.gain.exponentialRampToValueAtTime(v, t + .004); a.gain.exponentialRampToValueAtTime(1e-4, t + d); o.connect(a).connect(dry); o.start(t); o.stop(t + d); };
+  // waves with their detuning in cents; attack, release, level, filter start and end (times the note), resonance, vibrato, echo
+  const PATCH = { pad: { w: [["sawtooth",-9],["sawtooth",8],["triangle",0]], at: .16, re: .35, lv: .085, f0: 2, f1: 5, q: .7, vb: 0, ec: .3 }, lead: { w: [["triangle",0],["square",5]], at: .02, re: .12, lv: .13, f0: 7, f1: 4, q: 1.5, vb: .006, ec: .6 },
+    saw: { w: [["sawtooth",-12],["sawtooth",0],["sawtooth",11]], at: .03, re: .14, lv: .085, f0: 9, f1: 4, q: 1, vb: .003, ec: .25 }, acid: { w: [["sawtooth",0]], at: .006, re: .06, lv: .12, f0: 11, f1: 2, q: 9, vb: 0, ec: .35 },
+    chip: { w: [["square",0]], at: .004, re: .03, lv: .085, f0: 12, f1: 9, q: .5, vb: 0, ec: .3 }, bass: { w: [["sawtooth",0],["square",-6]], at: .006, re: .05, lv: .16, f0: 7, f1: 1.5, q: 4, vb: 0, ec: 0 } };
+  const pan = p => { const n = ctx.createStereoPanner(); n.pan.value = p; n.connect(dry); return n; }, SIDE = { pad: pan(0), lead: pan(.25), saw: pan(-.3), acid: pan(.15), chip: pan(-.15), bell: pan(.4), bass: pan(0) };
+  const note = (kind, f, t, d, v) => {
+    const a = ctx.createGain(); a.connect(SIDE[kind]);
+    if (kind === "bell") { const c = ctx.createOscillator(), m = ctx.createOscillator(), k = ctx.createGain(), e = ctx.createGain(), T = Math.max(.5, d + .5); e.gain.value = .5; a.connect(e).connect(echo); c.frequency.value = f; m.frequency.value = f*3; k.gain.setValueAtTime(f*2.6*v, t); k.gain.exponentialRampToValueAtTime(f*.02, t + .4); m.connect(k).connect(c.frequency);
+      a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(v*.2, t + .004); a.gain.exponentialRampToValueAtTime(1e-4, t + T); c.connect(a); for (const o of [c, m]) { o.start(t); o.stop(t + T); } return; }
+    const p = PATCH[kind], F1 = ctx.createBiquadFilter(), end = Math.max(t + p.at + .02, t + d - .02), cut = m => Math.min(9000, f*m), sg = ctx.createGain();
+    F1.Q.value = p.q; F1.frequency.setValueAtTime(cut(p.f0), t); F1.frequency.setTargetAtTime(cut(p.f1), t, .12 + d*.15); if (p.ec) { sg.gain.value = p.ec; a.connect(sg).connect(echo); }
+    a.gain.setValueAtTime(0, t); a.gain.linearRampToValueAtTime(v*p.lv, t + p.at); a.gain.setTargetAtTime(v*p.lv*.8, t + p.at, .2); a.gain.setTargetAtTime(0, end, p.re/2.5); F1.connect(a);
+    for (const [w, c] of p.w) { const o = ctx.createOscillator(); o.type = w; o.frequency.value = f; o.detune.value = c; if (p.vb && d > .35) { const l = ctx.createOscillator(), k = ctx.createGain(); l.frequency.value = 5.6; k.gain.setValueAtTime(0, t); k.gain.linearRampToValueAtTime(f*p.vb, t + Math.min(d, .6)); l.connect(k).connect(o.frequency); l.start(t); l.stop(end + p.re*3); } o.connect(F1); o.start(t); o.stop(end + p.re*3); } };
+  const drum = (c, t, v) => { if (c === "D") { ping(t, 170, 46, .38, .6*v); hiss(t, .02, "highpass", 3000, .7, .1*v); } else if (c === "d") { hiss(t, .14, "bandpass", 1900, .7, .3*v); ping(t, 240, 170, .1, .1*v); }
+    else if (c === "j") hiss(t, .05, "highpass", 8000, .7, .1*v); else if (c === "B") for (const [m, a, d] of [[.5,.14,5],[1,.13,3.6],[1.41,.07,2.6],[2.24,.04,1.8]]) ping(t, D4/2*m, D4/2*m*.985, d, a*v); };
+  return { master, note, drum };
+}
+/** Plays on from bar to bar. Each bar asks which scene is in view. */
+function minstrels(ctx, scene) {
+  const e = ensemble(ctx), form = ["ripresa","piede","piede","ripresa","ripresa","pause"]; let part = 0, bar = 0, bpm = 0, next = 0, u = 0;
+  const one = () => {
+    const s = scoring(scene()), k = form[part], V = VOICES[k], full = part === 0 || part === 4, r = RNG(u++); bpm = bpm ? bpm + (s.bpm - bpm)*.45 : s.bpm; const q = 30/bpm, t = next;
+    for (const [v, l] of [[0, s.up],[1, s.low]]) l.forEach(([inst, oct, vol], i) => { if (i && !full) return;           // everybody in the refrain, one to a part elsewhere
+      for (const n of V[v][bar]) if (n.f) e.note(inst, n.f*2**oct, t + n.u*q + r.r(0, .012), n.d*q, vol*(n.u ? .84 : 1)); });
+    if (s.drone > .6) for (let i = 0; i < 6; i++) e.note("bass", D4/4*(i % 3 === 2 ? 2 : 1), t + i*q, q*.7, s.drone*(i ? .6 : .9));     // where a drone was, a pulse
+    else if (s.drone) for (const [f, a] of [[D4/2,1],[D4*.75,.6]]) e.note("pad", f, t, q*6 + .12, s.drone*a*.8);
+    [...s.beat].forEach((c, i) => c !== "." && !(c === "B" && bar % 2) && e.drum(c, t + i*q, i ? .75 : 1));
+    next += 6*q; if (++bar === V[0].length) { bar = 0; part = (part + 1) % form.length; } };
+  return { e, fill(until) { if (next < ctx.currentTime) next = ctx.currentTime + .08; while (next < until) one(); } };
+}
+const inView = () => { const x = cam + viewW()*.5, w = wars.find(q => x < q.x1); let s = "title"; if (w) for (const [k, x0] of w.at) if (x0 <= x) s = k; return s; };
+let sound = null, band = null, playing = false, rest = 0;
+function setMusic(v) {
+  playing = v; $("music").setAttribute("aria-pressed", v); clearTimeout(rest);
+  if (v && !sound) { sound = new (window.AudioContext || window.webkitAudioContext)(); band = minstrels(sound, inView); band.e.master.gain.value = 0; }
+  if (!sound) return;
+  if (v) sound.resume(); else rest = setTimeout(() => sound.suspend(), 1200);
+  const m = band.e.master.gain, t = sound.currentTime; m.cancelScheduledValues(t); m.setTargetAtTime(v ? .8 : 0, t, v ? .7 : .25);
+}
+setInterval(() => { if (playing && sound.state === "running") band.fill(sound.currentTime + .6); }, 120);
+document.addEventListener("visibilitychange", () => { if (playing) document.hidden ? sound.suspend() : sound.resume(); });   // no embroidery, no music
+
+cv.addEventListener("pointerdown", e => { hold = { x: e.clientX, t: e.timeStamp }; vel = 0; setAuto(false); cv.setPointerCapture(e.pointerId); cv.classList.add("drag"); });
+cv.addEventListener("pointermove", e => { if (!hold) return; const k = cv.width/cv.clientWidth/S, d = (hold.x - e.clientX)*k, dt = Math.max(1, e.timeStamp - hold.t); cam += d; vel = vel*.6 + d/dt*.4; hold = { x: e.clientX, t: e.timeStamp }; });
+const up = e => { if (hold && e.timeStamp - hold.t > 80) vel = 0; hold = null; cv.classList.remove("drag"); };
+cv.addEventListener("pointerup", up); cv.addEventListener("pointercancel", up);
+cv.addEventListener("wheel", e => { e.preventDefault(); setAuto(false); vel = 0; cam += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY)*(e.deltaMode ? 20 : 1)*.8; }, { passive: false });
+cv.addEventListener("keydown", e => { const d = { ArrowRight: 120, ArrowLeft: -120, PageDown: 700, PageUp: -700, Home: -1e9 }[e.key]; if (d) { e.preventDefault(); setAuto(false); cam += d; } });
+$("new").onclick = () => { weave(Math.floor(Math.random()*1e6)); setAuto(true); };
+$("seed").onchange = e => { weave(e.target.value); setAuto(true); };
+$("auto").onclick = () => setAuto(!auto);
+$("neon").onclick = () => setNeon(!NEON);
+$("music").onclick = () => setMusic(!playing);
+$("next").onclick = () => { vel = 0; reach(cam + 9000); for (const w of wars) for (const [, x] of w.at) if (x > cam + 5) { cam = x; front = Math.max(front, x - RUN); return; } };
+$("link").onclick = async e => { const b = e.target; try { const u = new URL(location.href); u.searchParams.set("seed", seed); if (NEON) u.searchParams.set("neon", 1); if (cam > 1) u.searchParams.set("x", Math.round(cam)); await navigator.clipboard.writeText(u.href); b.textContent = "Copied"; } catch (x) { prompt("Link", location.href); } setTimeout(() => b.textContent = "Copy link", 1500); };
+$("png").onclick = () => {    // the stretch in view, finished, 1800 pixels high
+  const keep = S, x = cam, w = viewW(); S = 3; pats.clear(); linenPat = null;
+  const c = paint(x, w); S = keep; pats.clear(); linenPat = null;
+  c.toBlob(b => { const a = document.createElement("a"); a.href = URL.createObjectURL(b); a.download = "baieaux-2066-" + seed.replace(/[^\w-]+/g, "_") + ".png"; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); c.width = 0; }, "image/png"); };
+addEventListener("resize", size);
+const query = new URLSearchParams(location.search);
+size();
+if (query.get("neon") === "1") { threads(true); $("neon").setAttribute("aria-pressed", true); }
+weave(query.get("seed") || "2066", Math.min(1e7, Math.max(0, Number(query.get("x")) || 0)));
+setAuto(!CALM);
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

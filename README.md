@@ -14,16 +14,34 @@ An endless embroidery after the Bayeux Tapestry, in the Alps, that makes itself 
 |---|---|---|---|---|
 | ![](screenshots/fleet.jpg) | ![](screenshots/dragon.jpg) | ![](screenshots/death.jpg) | ![](screenshots/parley.jpg) | ![](screenshots/peace.jpg) |
 
+## BAIeaux 2066
+
+The same machine, the same cloth, a thousand years later. It now embroiders the war between people and machines, and does not say which side it is on.
+
+![Neon thread on dark cloth: motorcycles, a drone and the needle at work](screenshots/2066-neon.jpg)
+
+| The riders | The siege of the data centre | The aliens |
+|---|---|---|
+| ![](screenshots/2066-riders.jpg) | ![](screenshots/2066-siege.jpg) | ![](screenshots/2066-aliens.jpg) |
+
+| The battle, in neon | The dragon, in neon | Death, updated |
+|---|---|---|
+| ![](screenshots/2066-battle.jpg) | ![](screenshots/2066-dragon.jpg) | ![](screenshots/2066-death.jpg) |
+
+A crew of people, elves and trolls on motorcycles meets an artificial intelligence with a logo for a coat of arms. The reasons have not improved: a password, a wifi signal, an update, a parking space, a charging cable, a cat, a pineapple pizza. Robot vacuum cleaners fight cats, the fleet is made of swan pedal boats, the cloud falls on somebody, and sometimes two aliens come for a cow.
+
+**Neon** changes every thread from wool on linen to fluorescent thread on dark cloth, and back. Landini's notes are the same, played by synthesizers.
+
 ## Try it
 
-Download `index.html` and open it. It is one file with no dependencies and no build step.
+Download `index.html` and `2066.html` into the same folder and open either one; each links to the other. Each is one file with no dependencies and no build step.
 
 The needle starts by itself: first there is a drawing on the linen, then the wool covers it. Drag, scroll or use the arrow keys to look around; the machine stops to let you look, and quickly finishes whatever you are looking at. **Embroider** sends it back to work.
 
 - **New cloth** starts another chronicle. Any word works as a seed.
 - **Next scene** jumps ahead.
 - **Music** plays while the needle works.
-- **Copy link** copies the address of the place you are looking at: `?seed=1066&x=5000`.
+- **Copy link** copies the address of the place you are looking at: `?seed=1066&x=5000`, plus `&neon=1` for neon thread in 2066.
 - **Save PNG** saves the stretch in view, finished, 1800 pixels high.
 
 If the system asks for reduced motion, the cloth is shown already finished and still.
