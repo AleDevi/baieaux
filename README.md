@@ -20,15 +20,15 @@ The same machine, the same cloth, a thousand years later. It now embroiders the 
 
 ![Neon thread on dark cloth: motorcycles, a drone and the needle at work](screenshots/2066-neon.jpg)
 
-| The riders | The siege of the data centre | The aliens |
+| The hacker, the troll and the mage | The siege of the data centre | The aliens |
 |---|---|---|
-| ![](screenshots/2066-riders.jpg) | ![](screenshots/2066-siege.jpg) | ![](screenshots/2066-aliens.jpg) |
+| ![](screenshots/2066-job.jpg) | ![](screenshots/2066-siege.jpg) | ![](screenshots/2066-aliens.jpg) |
 
-| The battle, in neon | The dragon, in neon | Death, updated |
+| The battle, in neon | The great lizard, in neon | Death, updated |
 |---|---|---|
-| ![](screenshots/2066-battle.jpg) | ![](screenshots/2066-dragon.jpg) | ![](screenshots/2066-death.jpg) |
+| ![](screenshots/2066-battle.jpg) | ![](screenshots/2066-lizard.jpg) | ![](screenshots/2066-death.jpg) |
 
-A crew of people, elves and trolls on motorcycles meets an artificial intelligence with a logo for a coat of arms. The reasons have not improved: a password, a wifi signal, an update, a parking space, a charging cable, a cat, a pineapple pizza. Robot vacuum cleaners fight cats, the fleet is made of swan pedal boats, the cloud falls on somebody, and sometimes two aliens come for a cow.
+A crew of people, elves and trolls on motorcycles meets an artificial intelligence with a logo for a coat of arms. The reasons have not improved: a password, a wifi signal, an update, a parking space, a charging cable, a cat, a pineapple pizza. Robot vacuum cleaners fight cats, the fleet is made of swan pedal boats, the cloud falls on somebody, a mechanical lizard the size of a hill eats the electricity, and sometimes two aliens come for a cow.
 
 **Neon** changes every thread from wool on linen to fluorescent thread on dark cloth, and back. Landini's notes are the same, played by synthesizers.
 
